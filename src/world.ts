@@ -9,7 +9,8 @@ interface Stored { place: number; tiles: Uint8Array; colours: Uint32Array }
 export interface MapView { data: number; width: number; height: number; heroX: number; heroY: number; left: number; top: number }
 export interface Actor { image: ImageData; x: number; y: number; w: number; h: number; shadow: boolean; size?: number }
 
-const LEFT = 13, RIGHT = 14, UP = 15, DOWN = 8;
+// Buildings peek in from below before their doors do, so read far enough down to know where each one ends.
+const LEFT = 13, RIGHT = 14, UP = 15, DOWN = 14;
 const COLS = LEFT + RIGHT, ROWS = UP + DOWN, TW = COLS * 16, TH = ROWS * 16;
 const UNDEFINED = 0x3ff, MAP_HEADER = 0x37318, UNFADED_COLOURS = 0x37714, SETTLE_MS = 1500, BORDER = 7, DOORS = new Set([0x60, 0x69]);
 const NEARBY = 26;
@@ -20,9 +21,9 @@ const DISTANCE = 420, SCALE = 4.4;
 const STAND = 1.5;
 
 type Kind = 0 | 1 | 2 | 3 | 4 | 5 | 6; // flat, foliage, small object, building, room wall, furniture, empty space outside a room
-const BUILDING = 3, ROOM_WALL = 4, FURNITURE = 5, VOID = 6, TALLEST_WALL = 3;
+const BUILDING = 3, ROOM_WALL = 4, FURNITURE = 5, VOID = 6, TALLEST_WALL = 3, TOP = 1, SIDE = 2, EVERYWHERE = 24, RARE = 4, HOT_SPRING = 0x28;
 const ROOM_LIGHT = { sx: 2, sy: 3, shadow: 0.24 };
-interface Plan { key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; lifted: Uint8Array; afloat: Uint8Array; sea: number; leafy: (id: number) => boolean }
+interface Plan { key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; lifted: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; leafy: (id: number) => boolean }
 interface Item { foot: number; draw: (g: CanvasRenderingContext2D) => void; shade?: (g: CanvasRenderingContext2D) => void }
 
 interface Artwork { ground: HTMLCanvasElement; solid: HTMLCanvasElement; props: HTMLCanvasElement; dark: HTMLCanvasElement }
@@ -128,6 +129,9 @@ export class World {
     return this.plan;
   }
 
+  /** Drops everything worked out from the last game's memory. */
+  forget(): void { this.plan = null; this.place = null; this.arrived = { key: '', at: 0 }; }
+
   private unfaded(): Uint32Array {
     if (this.m.stored) return this.m.stored.colours;
     const out = new Uint32Array(512), at = (this.m.wram + UNFADED_COLOURS) >> 1;
@@ -153,7 +157,7 @@ export class World {
       green.set(id, is);
       return is;
     };
-    if (room) return { key, leafy, afloat: new Uint8Array(w * h), sea: 0, ...this.surveyRoom(map) };
+    if (room) return { key, leafy, afloat: new Uint8Array(w * h), sea: 0, lawn: 0, front: new Int16Array(w * h), ...this.surveyRoom(map) };
     for (let i = 0; i < w * h; i++) {
       const v = this.cell(map, i % w, Math.floor(i / w)), id = v & 0x3ff, b = this.behaviour(id);
       door[i] = DOORS.has(b) ? 1 : 0;
@@ -161,7 +165,7 @@ export class World {
       if (!solid[i]) { const seen = WATER.has(b) ? waters : walkable; seen.set(id, (seen.get(id) ?? 0) + 1); }
       else kind[i] = !door[i] && leafy(id) ? 1 : 0;
     }
-    const seen = new Uint8Array(w * h);
+    const seen = new Uint8Array(w * h), groups: { group: number[]; hasDoor: boolean }[] = [], idAt = (i: number) => this.cell(map, i % w, Math.floor(i / w)) & 0x3ff;
     for (let start = 0; start < w * h; start++) {
       if (!solid[start] || kind[start] === 1 || seen[start]) continue;
       const group = [start];
@@ -174,25 +178,63 @@ export class World {
           if (j >= 0 && j < w * h && solid[j] && kind[j] !== 1 && !seen[j]) { seen[j] = 1; group.push(j); }
         }
       }
-      // A sign or fence touching the front of a building stays separate: the building ends at its door.
-      const base = Math.max(...group.map((i) => (door[i] ? Math.floor(i / w) : -1)));
-      const members = new Set(hasDoor ? group.filter((i) => Math.floor(i / w) <= base) : group);
-      if (hasDoor) for (const i of group) if (!members.has(i)) kind[i] = 2;
+      groups.push({ group, hasDoor });
+    }
+    // Cliffs and fences often touch a building. Their squares also turn up away from any door, or all over the map.
+    const scenery = new Set<number>(), uses = new Map<number, number>(), apart = new Map<number, number>();
+    for (let i = 0; i < w * h; i++) if (solid[i] && kind[i] === 1) uses.set(idAt(i), (uses.get(idAt(i)) ?? 0) + 1);
+    for (const { group, hasDoor } of groups) for (const i of group) {
+      const id = idAt(i);
+      uses.set(id, (uses.get(id) ?? 0) + 1);
+      if (!hasDoor) apart.set(id, (apart.get(id) ?? 0) + 1);
+    }
+    for (const [id, n] of uses) if (n >= EVERYWHERE || (apart.get(id) ?? 0) * 2 > n) scenery.add(id);
+    for (const { group, hasDoor } of groups) {
+      // The building ends at its door; a sign or fence in front of it stays separate.
+      const own = new Set(group), members = new Set<number>();
+      const column = (from: number, base: number) => {
+        const run: number[] = [];
+        for (let i = from; own.has(i) && !scenery.has(idAt(i)); i -= w) run.push(i);
+        for (let i = from + w; own.has(i) && Math.floor(i / w) <= base && !scenery.has(idAt(i)); i += w) run.unshift(i);
+        return run;
+      };
+      const queue = group.filter((i) => door[i]).map((i) => ({ base: Math.floor(i / w), run: column(i, Math.floor(i / w)) }));
+      for (const { run, base } of queue) {
+        if (!run.length || members.has(run[0] as number)) continue;
+        for (const i of run) members.add(i);
+        for (let k = (run[0] as number) + w; Math.floor(k / w) <= base && kind[k] === 1 && (uses.get(idAt(k)) ?? 0) <= RARE; k += w) { kind[k] = 0; members.add(k); }
+        for (const step of [-1, 1]) for (const i of run) {
+          const x = (i % w) + step, foot = run[0] as number;
+          if (x < 0 || x >= w || !own.has(i + step) || members.has(i + step) || scenery.has(idAt(i + step))) continue;
+          const next = column(i + step, base), end = next[0] as number;
+          // A cliff or hot spring beside a building is not part of it. The cliff runs on past the building's front.
+          const onward = own.has(end + w) && own.has(end + 2 * w) && own.has(end + 3 * w) && scenery.has(idAt(end + 2 * w));
+          const spring = next.some((k) => (k % w) + step >= 0 && (k % w) + step < w && this.behaviour(idAt(k + step)) === HOT_SPRING);
+          if (!onward && !spring && Math.abs(Math.floor(end / w) - Math.floor(foot / w)) <= 3) queue.push({ base, run: next });
+        }
+      }
+      // A green roof looks like foliage. It belongs to the walls below it when they would have no roof without it.
+      for (const i of [...members]) {
+        if (members.has(i - w) || (members.has(i + w) && members.has(i + 2 * w))) continue;
+        for (let k = i - w; k >= 0 && kind[k] === 1 && (uses.get(idAt(k)) ?? 0) <= RARE; k -= w) { kind[k] = 0; members.add(k); }
+      }
       // Green doors, windows and signs belong to the building when it has walls on both sides of them.
-      if (hasDoor) for (const i of group) {
+      for (const i of members) {
         let j = i + 1;
         while (j % w && kind[j] === 1 && j - i <= 4) j++;
-        if (j > i + 1 && j % w && members.has(j)) for (let k = i + 1; k < j; k++) { kind[k] = 0; members.add(k); seen[k] = 1; group.push(k); }
+        if (j > i + 1 && j % w && members.has(j)) for (let k = i + 1; k < j; k++) { kind[k] = 0; members.add(k); }
       }
-      for (const i of group) {
-        if (!members.has(i) || members.has(i - w)) continue;
+      for (const part of [members, new Set(group.filter((i) => !members.has(i)))]) for (const i of part) {
+        if (part.has(i - w)) continue;
         let tall = 1;
-        while (members.has(i + tall * w)) tall++;
-        const type: Kind = hasDoor && tall > WALL && tall <= TALLEST_BUILDING ? 3 : tall <= 2 ? 2 : 0;
+        while (part.has(i + tall * w)) tall++;
+        const built = hasDoor && part === members, cave = built && own.has(i - w);
+        const type: Kind = built && tall > WALL && tall <= TALLEST_BUILDING ? 3 : tall <= 2 && !cave ? 2 : 0;
         for (let k = 0; k < tall; k++) kind[i + k * w] = type;
       }
     }
     const floor = [...walkable].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 1;
+    const lawn = [...walkable].filter(([id, n]) => n >= 30 && leafy(id) && !TALL_GRASS.has(this.behaviour(id))).sort((a, b) => b[1] - a[1])[0]?.[0] ?? floor;
     const sea = [...waters].sort((a, b) => b[1] - a[1])[0]?.[0] ?? floor;
     // Rocks with sea in their own picture stand in water; the rest take whatever is nearest. Trees always stand on land.
     const afloat = new Uint8Array(w * h), reached = new Uint8Array(w * h), queue: number[] = [];
@@ -216,7 +258,24 @@ export class World {
       const id = this.cell(map, i % w, Math.floor(i / w)) & 0x3ff;
       if (!solid[i] && kind[i + w] === BUILDING && this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0) kind[i] = BUILDING;
     }
-    return { key, kind, floor, leafy, wall: 0, lifted: new Uint8Array(w * h), afloat, sea };
+    return { key, kind, floor, leafy, wall: 0, lifted: new Uint8Array(w * h), afloat, sea, lawn, front: this.fronts(kind, w, h) };
+  }
+
+  /** The row where each building column meets its front wall. A doorway that sticks out shares the wall beside it, so the building stays in one piece. */
+  private fronts(kind: Uint8Array, w: number, h: number): Int16Array {
+    const front = new Int16Array(w * h), is = (x: number, y: number) => x >= 0 && x < w && y >= 0 && y < h && kind[y * w + x] === BUILDING;
+    const beside = (x: number, end: number) => (is(x, end - 1) ? 0 : is(x, end - 2) ? end - 1 : is(x, end - 3) ? end - 2 : 0);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (!is(x, y) || is(x, y + 1)) continue;
+      const end = y + 1;
+      let left = x, right = x, top = y;
+      while (is(left - 1, y) && !is(left - 1, end)) left--;
+      while (is(right + 1, y) && !is(right + 1, end)) right++;
+      while (is(x, top - 1)) top--;
+      const wall = Math.max(beside(left - 1, end), beside(right + 1, end)), at = wall - top > WALL ? wall : end;
+      for (let k = top; k <= y; k++) front[k * w + x] = at;
+    }
+    return front;
   }
 
   /** In a room, the blocked squares along the top are the back wall and the other blocked squares are furniture. */
@@ -267,12 +326,31 @@ export class World {
     }
     const floor = [...walkable].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 1;
     // The top of a shelf or plant is often painted onto the wall or floor square above it. Give it back to the object it belongs to.
-    const lifted = new Uint8Array(w * h);
+    const lifted = new Uint8Array(w * h), edges = new Map<number, boolean[][]>();
+    const edge = (i: number, side: 0 | 1) => {
+      const id = this.cell(map, i % w, Math.floor(i / w)) & 0x3ff;
+      if (!edges.has(id)) {
+        scratch.fill(0);
+        this.square(id, 1, scratch, 0, 0);
+        edges.set(id, [0, 15].map((x) => Array.from({ length: 16 }, (_, y) => (scratch[y * TW + x] ?? 0) !== 0)));
+      }
+      return edges.get(id)?.[side] ?? [];
+    };
+    const reach = (from: number, step: 1 | -1) => {
+      for (let i = from + step; kind[i] === 0 && !lifted[i]; i += step) {
+        const near = edge(i - step, step === 1 ? 1 : 0), far = edge(i, step === 1 ? 0 : 1);
+        if (near.filter((on, y) => on && far[y]).length < 3) return;
+        lifted[i] = SIDE;
+      }
+    };
     for (let i = w * (h - 1) - 1; i >= 0; i--) {
+      // Beds and wide tables have sides people can stand on. They join when the painted object runs on across the line between the squares.
+      if (i % w === w - 1) for (let k = i - w + 1; k <= i; k++) if (kind[k] === FURNITURE) { reach(k, 1); reach(k, -1); }
+      if (lifted[i]) continue;
       if (kind[i] !== 0 && kind[i] !== ROOM_WALL) continue;
       if (kind[i + w] !== FURNITURE && !lifted[i + w]) continue;
       const id = this.cell(map, i % w, Math.floor(i / w)) & 0x3ff;
-      if ((kind[i] === ROOM_WALL || this.overhead(id)) && this.square(id, 1, scratch, 0, 0) > 0) lifted[i] = 1;
+      if ((kind[i] === ROOM_WALL || this.overhead(id)) && this.square(id, 1, scratch, 0, 0) > 0) lifted[i] = TOP;
     }
     return { kind, floor, wall, lifted };
   }
@@ -435,7 +513,8 @@ export class World {
       const x = firstX + c, y = firstY + r;
       return inside(x, y) ? plan.kind[y * map.width + x] ?? 0 : room ? VOID : plan.leafy(this.cell(map, x, y) & 0x3ff) ? 1 : 0;
     };
-    const liftedAt = (c: number, r: number) => inside(firstX + c, firstY + r) && plan.lifted[(firstY + r) * map.width + firstX + c] === 1;
+    const liftedAt = (c: number, r: number) => (inside(firstX + c, firstY + r) ? plan.lifted[(firstY + r) * map.width + firstX + c] ?? 0 : 0);
+    const stands = (c: number, r: number) => kindAt(c, r) === FURNITURE || liftedAt(c, r) === SIDE;
     const sheets = [0, 1, 2].map(() => new ImageData(TW, TH)) as [ImageData, ImageData, ImageData];
     const [flatPx, upPx, propPx] = sheets.map((i) => new Uint32Array(i.data.buffer)) as [Uint32Array, Uint32Array, Uint32Array];
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
@@ -451,7 +530,7 @@ export class World {
       const out = kind === FURNITURE ? propPx : upPx;
       const raised = this.square(id, 1, out, x, y), whole = kind === ROOM_WALL || raised < 48 || (kind === BUILDING && (v & 0xc00) !== 0);
       // Furniture stands on the rug or boards drawn beneath it, so keep those on the floor.
-      const wet = inside(firstX + c, firstY + r) && plan.afloat[(firstY + r) * map.width + firstX + c] === 1, under = kind === FURNITURE && !whole ? id : wet ? plan.sea : plan.floor;
+      const wet = inside(firstX + c, firstY + r) && plan.afloat[(firstY + r) * map.width + firstX + c] === 1, under = kind === FURNITURE && !whole ? id : wet ? plan.sea : kind === 1 ? plan.lawn : plan.floor;
       this.square(under, 0, flatPx, x, y);
       if (under !== id) this.square(under, 1, flatPx, x, y);
       if (whole) { this.square(id, 0, out, x, y); this.square(id, 1, out, x, y); }
@@ -470,7 +549,10 @@ export class World {
       if (kind === ROOM_WALL) {
         const { foot, draw } = this.card(art.solid, art.dark, c * 16, r * 16, 16, (end - r) * 16, x, originY + end * 16, kx, ky);
         items.push({ foot, draw });
-      } else if (kind === BUILDING) items.push(this.building(art.solid, x, originY, c, r, end, kindAt(c - 1, end - 1) !== BUILDING, kindAt(c + 1, end - 1) !== BUILDING, kx, ky));
+      } else if (kind === BUILDING) {
+        const front = Math.min(end, Math.max(r + 1, (plan.front[(firstY + end - 1) * map.width + firstX + c] ?? 0) - firstY || end));
+        items.push(this.building(art.solid, x, originY, c, r, end, front, kindAt(c - 1, front - 1) !== BUILDING, kindAt(c + 1, front - 1) !== BUILDING, kx, ky));
+      }
       else for (let bottom = kind === 1 ? this.treeBase(map, plan, firstX + c, firstY + end) - firstY : end; bottom > r; bottom -= 2) {
         const top = Math.max(0, r, bottom - 2);
         if (top >= ROWS) continue;
@@ -481,7 +563,7 @@ export class World {
     }
     if (room) {
       items.push(this.sideWalls(kindAt, originX, originY, plan.wall * 16, upPx));
-      items.push(...this.furniture(art.props, (c, r) => liftedAt(c, r) || kindAt(c, r) === FURNITURE, (c, r) => kindAt(c, r) === FURNITURE, originX, originY));
+      items.push(...this.furniture(art.props, (c, r) => liftedAt(c, r) > 0 || stands(c, r), stands, originX, originY));
     }
     return { room, art, items, originX, originY };
   }
@@ -512,7 +594,11 @@ export class World {
     for (const i of items) i.draw(g);
   }
 
-  /** Touching pieces of furniture stand up together at one scale, which keeps their artwork in one piece. */
+  /**
+   * Touching pieces of furniture stand up together at one scale, which keeps their artwork in one piece.
+   * A top painted onto the square above belongs only to the piece below it. Joining it to anything else would merge
+   * furniture on both sides of a gap, and hide whoever walks between them.
+   */
   private furniture(art: HTMLCanvasElement, part: (c: number, r: number) => boolean, solid: (c: number, r: number) => boolean, originX: number, originY: number): Item[] {
     const seen = new Set<number>(), items: Item[] = [];
     for (let start = 0; start < COLS * ROWS; start++) {
@@ -523,7 +609,9 @@ export class World {
         const i = group[n] as number, c = i % COLS, r = Math.floor(i / COLS);
         for (const [x, y] of [[c - 1, r], [c + 1, r], [c, r - 1], [c, r + 1]] as const) {
           const j = y * COLS + x;
-          if (x >= 0 && x < COLS && y >= 0 && y < ROWS && !seen.has(j) && part(x, y)) { seen.add(j); group.push(j); }
+          if (x < 0 || x >= COLS || y < 0 || y >= ROWS || seen.has(j) || !part(x, y)) continue;
+          const joined = y === r ? solid(c, r) && solid(x, y) : solid(c, Math.max(y, r)) || !solid(c, Math.min(y, r));
+          if (joined) { seen.add(j); group.push(j); }
         }
       }
       const rows = group.map((i) => Math.floor(i / COLS)), base = Math.max(...rows) + 1, foot = originY + base * 16;
@@ -539,7 +627,7 @@ export class World {
         shade: (g) => {
           for (const i of group) {
             const c = i % COLS, r = Math.floor(i / COLS), x = originX + c * 16, y = originY + (r + 1) * 16;
-            if (solid(c, r) && !part(c, r + 1)) this.quad(g, [[x, y - 3, 0], [x + 16, y - 3, 0], [x + 19, y + 5, 0], [x + 3, y + 5, 0]]);
+            if (solid(c, r) && !solid(c, r + 1)) this.quad(g, [[x, y - 3, 0], [x + 16, y - 3, 0], [x + 19, y + 5, 0], [x + 3, y + 5, 0]]);
           }
         },
       });
@@ -598,10 +686,15 @@ export class World {
     g.fillRect(0, 0, to.width, to.height);
   }
 
-  /** Paints picture rows one at a time; each row sits at a single depth, so perspective stays exact. */
-  private rows(g: CanvasRenderingContext2D, image: HTMLCanvasElement, u: number, v: number, w: number, count: number, x: number, place: (row: number) => [number, number, number]): void {
+  /** Paints picture rows one at a time; each row sits at a single depth. Upright pictures take their width from the ground they stand on, so walls do not lean outwards. */
+  private rows(g: CanvasRenderingContext2D, image: HTMLCanvasElement, u: number, v: number, w: number, count: number, x: number, place: (row: number) => [number, number, number], upright = false): void {
+    const { cos, stand } = this.lens, spot = (px: number, y: number, z: number): [number, number, number] => {
+      if (!upright) return this.at(px, y, z);
+      const [sx, sy, s] = this.at(px, y, 0);
+      return [sx, sy - z * cos * stand * s, s];
+    };
     for (let i = 0; i < count; i++) {
-      const [ax, ay, az] = place(i), [bx, by, bz] = place(i + 1), [x0, y0, s] = this.at(x + ax, ay, az), [, y1] = this.at(x + bx, by, bz);
+      const [ax, ay, az] = place(i), [bx, by, bz] = place(i + 1), [x0, y0, s] = spot(x + ax, ay, az), [, y1] = spot(x + bx, by, bz);
       const top = Math.min(y0, y1);
       if (top > 640 || Math.max(y0, y1) < 0) continue;
       g.drawImage(image, u, v + i, w, 1, x0, top, w * s + 0.6, Math.abs(y1 - y0) + 0.7);
@@ -632,34 +725,14 @@ export class World {
   }
 
   /** One column of a building: the lowest rows are its front wall and the rest is the roof, sloping up and back. */
-  private building(art: HTMLCanvasElement, x: number, originY: number, c: number, r: number, end: number, openLeft: boolean, openRight: boolean, kx: number, ky: number): Item {
-    const front = originY + end * 16, roof = Math.max(16, (end - r - WALL) * 16), back = front - roof, u = c * 16, v = r * 16, rise = 10;
+  private building(art: HTMLCanvasElement, x: number, originY: number, c: number, r: number, end: number, meets: number, openLeft: boolean, openRight: boolean, kx: number, ky: number): Item {
+    const front = originY + meets * 16, roof = Math.max(16, (meets - r - WALL) * 16), wall = Math.max(WALL_H, (end - r) * 16 - roof), back = front - roof, u = c * 16, v = r * 16, rise = 10;
     const ridge = (t: number) => WALL_H + Math.sin(Math.min(1, t * 1.25) * Math.PI * 0.5) * rise;
     return {
       foot: front,
       draw: (g) => {
-        const side = (edge: number) => {
-          // Wrap the front wall's own artwork around the corner, a few pixels of depth at a time.
-          const step = 4;
-          for (let y = back; y < front; y += step) {
-            const height = ridge((front - y) / (front - back)), [x0, base, s] = this.at(edge, y, 0), [x1, crown] = this.at(edge, y, height), [x2, next] = this.at(edge, y + step, 0);
-            const across = (y - originY) & 15, wide = Math.max(1, Math.abs(x2 - x0)) + 0.6;
-            g.save();
-            g.beginPath();
-            const [x3, lower] = this.at(edge, y + step, height);
-            g.moveTo(x0, base); g.lineTo(x1, crown); g.lineTo(x3, lower); g.lineTo(x2, next); g.closePath();
-            g.clip();
-            const left = Math.min(x0, x1, x2, x3) - 0.5, right = Math.max(x0, x1, x2, x3) + 0.5;
-            g.drawImage(art, u + across, v + roof, 1, WALL_H, left, Math.min(crown, lower), Math.max(wide, right - left), Math.max(base, next) - Math.min(crown, lower) + s * 0.1);
-            g.restore();
-          }
-          g.fillStyle = 'rgba(24, 18, 40, 0.42)';
-          this.quad(g, [[edge, front, 0], [edge, front, WALL_H], [edge, front - (front - back) * 0.4, ridge(0.4)], [edge, back, WALL_H + rise], [edge, back, 0]]);
-        };
-        if (openLeft && x > 0) side(x);
-        if (openRight && x + 16 < 0) side(x + 16);
-        this.rows(g, art, u, v, 16, roof, x, (i) => [0, back + ((front - back) * i) / roof, ridge(1 - i / roof)]);
-        this.rows(g, art, u, v + roof, 16, WALL_H, x, (i) => [0, front, WALL_H - i]);
+        this.rows(g, art, u, v, 16, roof, x, (i) => [0, back + ((front - back) * i) / roof, ridge(1 - i / roof)], true);
+        this.rows(g, art, u, v + roof, 16, wall, x, (i) => [0, front, WALL_H - i], true);
       },
       shade: (g) => {
         const dx = WALL_H * kx, dy = WALL_H * ky;
