@@ -1,0 +1,35 @@
+import type { mGBAEmulator } from '@thenick775/mgba-wasm';
+
+/** Copies saves to files in the project folder and brings them back when the browser has lost them. */
+const HEADERS = { 'x-rom-lab': '1' };
+const placeOf = (m: mGBAEmulator, name: string) => {
+  const { autosave, savePath, saveStatePath } = m.filePaths();
+  return `${name.endsWith('_auto.ss') ? autosave : name.endsWith('.sav') ? savePath : saveStatePath}/${name}`;
+};
+
+export async function keep(name: string, data: Uint8Array | string): Promise<boolean> {
+  try { return (await fetch(`/saves/${name}`, { method: 'PUT', headers: HEADERS, body: typeof data === 'string' ? data : new Uint8Array(data) })).ok; } catch { return false; }
+}
+
+export async function recall(name: string): Promise<Response | null> {
+  try { const r = await fetch(`/saves/${name}`, { headers: HEADERS }); return r.ok ? r : null; } catch { return null; }
+}
+
+export function keepFile(m: mGBAEmulator, name: string): Promise<boolean> {
+  return keep(name, m.FS.readFile(placeOf(m, name)) as Uint8Array);
+}
+
+/** The newer copy wins, whichever side it is on. */
+export async function restore(m: mGBAEmulator): Promise<void> {
+  let kept: { name: string; at: number }[];
+  try { kept = await (await fetch('/saves/', { headers: HEADERS })).json() as typeof kept; } catch { return; }
+  for (const { name, at } of kept.filter((k) => !k.name.endsWith('.json'))) {
+    const path = placeOf(m, name), here = m.FS.analyzePath(path).exists ? Number(m.FS.stat(path).mtime) : 0;
+    if (here >= at - 1000) continue;
+    const r = await recall(name);
+    if (!r) continue;
+    m.FS.writeFile(path, new Uint8Array(await r.arrayBuffer()));
+    m.FS.utime(path, at, at);
+  }
+  await m.FSSync();
+}

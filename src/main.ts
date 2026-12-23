@@ -1,0 +1,286 @@
+import './style.css';
+import type mGBA from '@thenick775/mgba-wasm';
+import type { mGBAEmulator } from '@thenick775/mgba-wasm';
+import { Black } from './black';
+import { DepthView } from './depth';
+import { type Art, type Look, type Part, PRESETS, dress, loadLook, preview, saveLook, supportsHero } from './hero';
+import { identify, readRom } from './rom';
+import { keep, keepFile, recall, restore } from './vault';
+
+const $ = <T extends HTMLElement>(id: string): T => {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing #${id}`);
+  return el as T;
+};
+const canvas = $<HTMLCanvasElement>('screen');
+const picker = $<HTMLInputElement>('rom');
+const status = $('status');
+const speed = $<HTMLSelectElement>('speed');
+const slot = $<HTMLSelectElement>('slot');
+const pause = $<HTMLButtonElement>('pause');
+const say = (text: string) => { status.textContent = text; };
+const report = (e: unknown) => say(e instanceof Error ? e.message : 'Something went wrong.');
+
+const BUTTONS = ['A', 'B', 'L', 'R', 'Start', 'Select', 'Up', 'Down', 'Left', 'Right'] as const;
+type Button = (typeof BUTTONS)[number];
+const KEYS: Record<string, Button> = {
+  ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right',
+  KeyX: 'A', KeyZ: 'B', KeyA: 'L', KeyS: 'R', Enter: 'Start', Backspace: 'Select',
+};
+const PAD: readonly (readonly [number, Button])[] = [
+  [0, 'A'], [1, 'B'], [2, 'B'], [4, 'L'], [5, 'R'], [8, 'Select'], [9, 'Start'], [12, 'Up'], [13, 'Down'], [14, 'Left'], [15, 'Right'],
+];
+
+let gba: mGBAEmulator | null = null;
+let running = false;
+let paused = false;
+let syncTimer = 0;
+let restart: (() => Promise<void>) | null = null;
+const look: Look = loadLook();
+const view = $<HTMLCanvasElement>('view');
+const black = new Black();
+const camera = new DepthView(view, black, look);
+const artReady = black.load().then(() => { $<HTMLOptionElement>('black-hero').hidden = !black.ready; });
+const fromKeys = new Set<Button>(), fromPad = new Set<Button>(), down = new Set<Button>();
+
+async function persist(m: mGBAEmulator): Promise<void> {
+  try { await m.FSSync(); } catch { say('Could not store your save in this browser. Use Download save now.'); }
+}
+
+async function boot(): Promise<mGBAEmulator> {
+  if (gba) return gba;
+  if (!crossOriginIsolated) throw new Error('The emulator needs an isolated page. Start it with npm run dev.');
+  const url = `${location.origin}/emulator/mgba.wrapper.js`;
+  const { default: create } = (await import(/* @vite-ignore */ url)) as { default: typeof mGBA };
+  const loader = {
+    canvas,
+    instantiateWasm: (imports: WebAssembly.Imports, ready: (i: WebAssembly.Instance, m: WebAssembly.Module) => void) => {
+      const memory = Object.values(imports).flatMap((g) => Object.values(g)).find((v) => v instanceof WebAssembly.Memory);
+      WebAssembly.instantiateStreaming(fetch('/emulator/mgba.wasm'), imports).then((r) => {
+        if (memory instanceof WebAssembly.Memory) camera.attach(memory);
+        ready(r.instance, r.module);
+      }).catch(report);
+      return {};
+    },
+  };
+  const m = await create(loader);
+  await m.FSInit();
+  m.toggleInput(false);
+  m.setCoreSettings({ autoSaveStateTimerIntervalSeconds: 10 });
+  m.addCoreCallbacks({
+    saveDataUpdatedCallback: () => {
+      clearTimeout(syncTimer);
+      syncTimer = window.setTimeout(() => {
+        void persist(m);
+        const data = m.getSave(), name = m.saveName?.split('/').pop();
+        if (data && name) void keep(name, data);
+      }, 400);
+    },
+    autoSaveStateCapturedCallback: () => {
+      const auto = m.getAutoSaveState(), name = auto?.autoSaveStateName.split('/').pop();
+      if (auto && name) void keep(name, auto.data);
+    },
+    coreCrashedCallback: () => say('The game crashed. Load a save state or open the ROM again.'),
+  });
+  gba = m;
+  return m;
+}
+
+function applyInput(): void {
+  if (!gba || !running) return;
+  for (const b of BUTTONS) {
+    const want = fromKeys.has(b) || fromPad.has(b);
+    if (want === down.has(b)) continue;
+    if (want && b === 'A') { const reason = camera.stopsSurf(); if (reason) { say(reason); continue; } }
+    if (want) { down.add(b); gba.buttonPress(b); } else { down.delete(b); gba.buttonUnpress(b); }
+  }
+}
+
+function pollPad(): void {
+  fromPad.clear();
+  for (const p of navigator.getGamepads()) {
+    if (!p) continue;
+    for (const [i, b] of PAD) if (p.buttons[i]?.pressed) fromPad.add(b);
+    const [x = 0, y = 0] = p.axes;
+    if (x < -0.5) fromPad.add('Left');
+    if (x > 0.5) fromPad.add('Right');
+    if (y < -0.5) fromPad.add('Up');
+    if (y > 0.5) fromPad.add('Down');
+  }
+  applyInput();
+  requestAnimationFrame(pollPad);
+}
+
+async function open(file: File): Promise<void> {
+  say('Reading…');
+  const rom = await readRom(file);
+  restart = () => start(rom, false);
+  await start(rom, true);
+}
+
+async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<void> {
+  const info = await identify(rom);
+  const m = await boot();
+  if (resume) {
+    await restore(m);
+    // The browser can come back with an old copy after a crash. The file is written on every change, so it wins.
+    const kept = await recall('hero.json');
+    if (kept) { localStorage.setItem('hero-4', await kept.text()); Object.assign(look, loadLook()); }
+  }
+  await artReady;
+  if (look.art === 'black' && !black.ready) look.art = 'game';
+  const heroReady = info.code === 'BPEE' && supportsHero(rom);
+  const played = heroReady ? dress(rom, look) : rom;
+  source = heroReady ? rom : null;
+  const name = `${info.code || 'GAME'}-${info.sha1.slice(0, 8)}.gba`;
+  await new Promise<void>((done) => { m.uploadRom(new File([played], name), done); });
+  const { gamePath, savePath, autosave } = m.filePaths(), found = resume && m.FS.analyzePath(`${autosave}/${name.replace('.gba', '_auto.ss')}`).exists;
+  m.setCoreSettings({ restoreAutoSaveStateOnLoad: found });
+  const sharedSave = info.code === 'BPEE' && !info.label.endsWith('unmodified') ? `${savePath}/emerald-modded.sav` : undefined;
+  if (!m.loadGame(`${gamePath}/${name}`, sharedSave)) throw new Error('The emulator could not start that game.');
+  running = true;
+  paused = false;
+  camera.reset();
+  setTimeout(() => camera.reset(), 1500);
+  pause.textContent = 'Pause';
+  m.setFastForwardMultiplier(Number(speed.value));
+  for (const el of document.querySelectorAll<HTMLButtonElement>('.needs-game')) el.disabled = false;
+  $('details').textContent = `${info.label}. Code ${info.code}, revision ${info.revision}, SHA-1 ${info.sha1}${info.headerOk ? '' : ', header checksum is wrong'}`;
+  say(found ? 'Playing from where you left off' : 'Playing');
+  canvas.focus();
+}
+
+picker.addEventListener('change', () => {
+  const f = picker.files?.[0];
+  if (f) open(f).catch(report);
+  picker.value = '';
+});
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => {
+  e.preventDefault();
+  const f = e.dataTransfer?.files[0];
+  if (f) open(f).catch(report);
+});
+
+const onControl = (e: Event) => e.target instanceof HTMLElement && e.target.closest('select, button, input') !== null;
+addEventListener('keydown', (e) => {
+  if (!running || onControl(e) || e.metaKey || e.ctrlKey) return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (!e.repeat) gba?.setFastForwardMultiplier(4);
+    return;
+  }
+  const b = KEYS[e.code];
+  if (b) { e.preventDefault(); fromKeys.add(b); applyInput(); }
+});
+addEventListener('keyup', (e) => {
+  if (e.code === 'Space') gba?.setFastForwardMultiplier(Number(speed.value));
+  const b = KEYS[e.code];
+  if (b) { fromKeys.delete(b); applyInput(); }
+});
+addEventListener('blur', () => {
+  fromKeys.clear();
+  applyInput();
+  gba?.setFastForwardMultiplier(Number(speed.value));
+});
+
+speed.addEventListener('change', () => { gba?.setFastForwardMultiplier(Number(speed.value)); canvas.focus(); });
+pause.addEventListener('click', () => {
+  if (!gba) return;
+  paused = !paused;
+  if (paused) gba.pauseGame(); else gba.resumeGame();
+  pause.textContent = paused ? 'Resume' : 'Pause';
+  canvas.focus();
+});
+$('save-state').addEventListener('click', () => {
+  if (!gba) return;
+  const n = slot.value, ok = gba.saveState(Number(n)), game = gba.gameName?.split('/').pop()?.replace('.gba', '');
+  say(ok ? `Saved to slot ${n}` : 'Could not save that state');
+  if (ok) {
+    void persist(gba);
+    if (game) void keepFile(gba, `${game}.ss${n}`).then((safe) => { say(safe ? `Saved to slot ${n}, with a copy on your Mac` : `Saved to slot ${n}, in this browser only`); });
+  }
+  canvas.focus();
+});
+$('load-state').addEventListener('click', () => {
+  say(gba?.loadState(Number(slot.value)) ? `Loaded slot ${slot.value}` : `Slot ${slot.value} is empty`);
+  canvas.focus();
+});
+$('download').addEventListener('click', () => {
+  const data = gba?.getSave();
+  if (!data) { say('Save inside the game first.'); return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([new Uint8Array(data)]));
+  a.download = gba?.saveName?.split('/').pop() ?? 'game.sav';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+$('full').addEventListener('click', () => { $('play').requestFullscreen().catch(report); canvas.focus(); });
+$<HTMLSelectElement>('filter').addEventListener('change', (e) => {
+  $('stage').dataset.filter = (e.currentTarget as HTMLSelectElement).value;
+  canvas.focus();
+});
+pollPad();
+
+let tick = 0;
+let source: Uint8Array<ArrayBuffer> | null = null;
+let dressed: Uint8Array<ArrayBuffer> | null = null;
+function showLook(): void {
+  for (const el of document.querySelectorAll<HTMLInputElement>('[data-part]')) el.value = look.colours[el.dataset.part as Part];
+  $<HTMLSelectElement>('art').value = look.art;
+  $('presets').hidden = $('colours').hidden = look.art !== 'recolour';
+  dressed = source ? dress(source, look) : null;
+  preview($<HTMLCanvasElement>('portrait'), look, tick, dressed, black);
+}
+$<HTMLSelectElement>('art').addEventListener('change', (e) => { look.art = (e.currentTarget as HTMLSelectElement).value as Art; changeLook(); canvas.focus(); });
+function changeLook(): void {
+  saveLook(look);
+  void keep('hero.json', JSON.stringify(look));
+  showLook();
+  if (dressed) camera.wear(dressed);
+}
+for (const el of document.querySelectorAll<HTMLInputElement>('[data-part]')) {
+  el.addEventListener('input', () => { look.colours[el.dataset.part as Part] = el.value; changeLook(); });
+  el.addEventListener('change', () => canvas.focus());
+}
+for (const [name, preset] of Object.entries(PRESETS)) {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.addEventListener('click', () => { Object.assign(look, structuredClone(preset)); changeLook(); canvas.focus(); });
+  $('presets').append(b);
+}
+setInterval(() => { tick++; if (!$('hero').hidden) preview($<HTMLCanvasElement>('portrait'), look, tick, dressed, black); }, 180);
+let sure = 0;
+$('title').addEventListener('click', (e) => {
+  const b = e.currentTarget as HTMLButtonElement;
+  clearTimeout(sure);
+  if (b.dataset.sure) {
+    delete b.dataset.sure;
+    b.textContent = 'Title screen';
+    restart?.().catch(report);
+    return;
+  }
+  b.dataset.sure = 'yes';
+  b.textContent = 'Leave this spot?';
+  say('Save state first if you want to come back here.');
+  sure = window.setTimeout(() => { delete b.dataset.sure; b.textContent = 'Title screen'; }, 4000);
+});
+
+$<HTMLSelectElement>('camera').addEventListener('change', (e) => { const v = (e.currentTarget as HTMLSelectElement).value; camera.on = v !== 'classic'; camera.solid3d = v === '3d'; canvas.focus(); });
+$<HTMLSelectElement>('time').addEventListener('change', (e) => {
+  const v = (e.currentTarget as HTMLSelectElement).value;
+  camera.sky.hour = v === 'auto' ? 'auto' : Number(v);
+  canvas.focus();
+});
+function drawView(): void {
+  view.hidden = !(running && camera.draw());
+  const choice = running && source ? camera.choosing() : null;
+  if (choice && (choice !== look.slot || $('hero').hidden)) {
+    look.slot = choice;
+    changeLook();
+  }
+  $('hero').hidden = !choice;
+  requestAnimationFrame(drawView);
+}
+drawView();
+if (import.meta.env.DEV) Object.assign(window, { lab: { camera } });

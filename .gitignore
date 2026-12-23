@@ -1,0 +1,15 @@
+node_modules/
+dist/
+roms/
+*.gba
+*.zip
+*.sav
+*.ss*
+public/emulator/
+__pycache__/
+saves/
+*.nds
+*.pack
+.env*
+.DS_Store
+.claude/settings.local.json

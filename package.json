@@ -1,0 +1,20 @@
+{
+  "name": "emerald-lab",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "predev": "node scripts/sync-emulator.mjs",
+    "dev": "vite --host 127.0.0.1 --port 5179 --strictPort",
+    "prebuild": "node scripts/sync-emulator.mjs",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@thenick775/mgba-wasm": "2.7.1"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}

@@ -1,0 +1,616 @@
+import { type Air, type Light, Sky } from './sky';
+import { Ambience } from './ambience';
+import type { Black, Gait, Way } from './black';
+import { type Look, type Slot, heroPalettes } from './hero';
+import { Battle } from './battle';
+import { NEEDS, type Surfer, type Water, findSurfer, waterFor } from './surf';
+import { type Actor, type MapView, World } from './world';
+
+/** Redraws the running game's map closer up, with cast shadows and light around the hero. */
+const W = 240, H = 160, ABOVE = 32, GROUND_H = 224, SCALE = 4, ZOOM = 5;
+const SIZES = [[[8, 8], [16, 16], [32, 32], [64, 64]], [[16, 8], [32, 8], [32, 16], [64, 32]], [[8, 16], [8, 32], [16, 32], [32, 64]]] as const;
+const CB2_ADDRESS = 0x22c4, FRAME_COUNTER = 0x22e0;
+// Value the US release holds at that address while the player is on the map.
+const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, MEETING_BIRCH = 0x0802f6b1;
+
+const SAVE_POINTER = 0x5d8c, MAP_LAYOUT = 0x5dc0, MAP_TYPE = 0x3732f, MAP_BORDER = 7;
+const OUTDOORS = new Set([1, 2, 3, 6]); // town, city, route, ocean route
+const ROOM = 8, UNDERGROUND = 4, UNDERWATER = 5, MAP_HEADER = 0x37318, SETTLE_FRAMES = 12;
+const HERO_X = 112, HERO_Y = 72;
+// Black draws people 26 pixels tall; Emerald draws them 21.
+const HERO_SIZE = 21 / 26;
+const AVATAR = 0x37590, OBJECTS = 0x37350, OBJECT_SIZE = 0x24, SPRITES = 0x20630, SPRITE_SIZE = 0x44;
+const WAYS: (Way | undefined)[] = [undefined, 'down', 'up', 'left', 'right'];
+// The blue shape the game draws under a surfing hero. A party member takes its place.
+const FLOAT_SPRITE = 0x1a, WATERLINE = 52;
+const SURFING = 8, CONTROLS_LOCKED = 0xf2c, SURF_BADGE = 0x1270 + 0x10d, SURF_BADGE_BIT = 8, KEEP_HERO = 2500, NOTICE = 3200;
+const NEARLY_BLACK = 0.35, LEAVING = 2000;
+// The game's own "does anyone know Surf?" check. The A button and the party menu both ask it, so the size rule lives here.
+const KNOWS_SURF = 0x8be00, ASKS = 0x2008b530, ANSWERS_NO = 0x47702000;
+const STEPS: Record<Way, readonly [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+interface Hero { float: number; tile: number; bank: number; way: Way; step: number; gait: Gait }
+const TASKS = 0x5e00, TASK_SIZE = 0x28, ASK_GENDER = 0x08030dc9, ASK_NAME = 0x08030fd5, CHOSEN = 6, UNFADED = 0x37714, FADED = 0x37b14;
+
+interface Square { x: number; top: number }
+interface Hardware { rom: number; io: number; iwram: number; wram: number; palette: number; vram: number; oam: number }
+
+export class DepthView {
+  on = true;
+  solid3d = true;
+  private readonly world = new World();
+  private readonly battle: Battle;
+  private readonly ambience = new Ambience();
+  private blank = 0;
+  private unsettled = 0;
+  private candidates: { hw: Hardware; frame: number }[] = [];
+  readonly sky = new Sky();
+  private travelled = { x: 0, y: 0, sx: 0, sy: 0 };
+  private moved = { x: 0, y: 0, at: 0 };
+  private water: Water = 'calm';
+  private notice = { text: '', at: -Infinity };
+  private raft = { tile: -1, way: 'down' as Way, at: -Infinity };
+  private last: { hero: Hero; at: number } | null = null;
+  private hw: Hardware | null = null;
+  private u8 = new Uint8Array(0);
+  private u16 = new Uint16Array(0);
+  private u32 = new Uint32Array(0);
+  private readonly ground = Object.assign(document.createElement('canvas'), { width: W, height: GROUND_H });
+  private readonly piece = Object.assign(document.createElement('canvas'), { width: 64, height: 64 });
+  private readonly overlay = Object.assign(document.createElement('canvas'), { width: W, height: H });
+  private readonly cover = new Uint8Array(W * GROUND_H);
+  private nextSearch = 0;
+  private readonly standing = Object.assign(document.createElement('canvas'), { width: W, height: GROUND_H });
+  private readonly shade = Object.assign(document.createElement('canvas'), { width: W, height: GROUND_H });
+  private still: { view: MapView; key: string } | null = null;
+  private anchor: { x: number; y: number; dx: number; dy: number; map: string } | null = null;
+
+  constructor(private readonly out: HTMLCanvasElement, private readonly black: Black, private readonly look: Look) {
+    this.battle = new Battle(black, look);
+    out.width = W * SCALE;
+    out.height = H * SCALE;
+  }
+
+  attach(memory: WebAssembly.Memory): void {
+    this.u8 = new Uint8Array(memory.buffer);
+    this.u16 = new Uint16Array(memory.buffer);
+    this.u32 = new Uint32Array(memory.buffer);
+  }
+
+  reset(): void { this.hw = null; this.candidates = []; this.anchor = null; this.nextSearch = 0; }
+
+  /** Which hero the game is offering, while Professor Birch asks if you are a boy or a girl. */
+  choosing(): Slot | null {
+    if (!this.hw) return null;
+    for (let at = this.hw.iwram + TASKS, n = 0; n < 16; n++, at += TASK_SIZE) {
+      const step = this.u32[at >> 2] ?? 0;
+      if (this.u8[at + 4] === 1 && step >= ASK_GENDER && step < ASK_NAME) return this.u16[(at + 8 + CHOSEN * 2) >> 1] ? 'girl' : 'boy';
+    }
+    return null;
+  }
+
+  /** Puts new hero colours into the running game: the cartridge copy, and any palette already loaded from it. */
+  wear(dressed: Uint8Array): void {
+    if (!this.hw) return;
+    const { u8, u16 } = this, { rom, wram } = this.hw;
+    for (const { at, size, colour } of heroPalettes()) {
+      const read = (from: Uint8Array, base: number) => Array.from({ length: 16 }, (_, i) => (from[base + colour(i)] ?? 0) | ((from[base + colour(i) + 1] ?? 0) << 8));
+      const before = read(u8, rom), after = read(dressed, 0);
+      u8.set(dressed.subarray(at, at + size), rom + at);
+      if (before.every((c, i) => c === after[i])) continue;
+      for (let row = 0; row < 32; row++) {
+        const full = ((wram + UNFADED) >> 1) + row * 16, shown = ((wram + FADED) >> 1) + row * 16;
+        if (!before.every((c, i) => !i || u16[full + i] === c)) continue;
+        for (let i = 1; i < 16; i++) {
+          if (u16[shown + i] === u16[full + i]) u16[shown + i] = after[i] ?? 0;
+          u16[full + i] = after[i] ?? 0;
+        }
+      }
+    }
+  }
+
+  /** Moves the weather and the sea on. This runs in every view, so changing the view cannot calm the water. */
+  private weather(now: number): { outdoors: boolean; light: Air } {
+    const outdoors = OUTDOORS.has(this.u8[(this.hw as Hardware).wram + MAP_TYPE] ?? 0), light = this.sky.update(now, outdoors);
+    this.watchWater(waterFor(light));
+    this.guardSurf(outdoors);
+    return { outdoors, light };
+  }
+
+  /** Makes the running game refuse Surf while the sea is too rough for the party. The ROM file is never touched. */
+  private guardSurf(outdoors: boolean): void {
+    const { wram, rom } = this.hw as Hardware, at = (rom + KNOWS_SURF) >> 2, now = this.u32[at], need = outdoors && this.black.ready ? NEEDS[this.water] : 0;
+    if (now !== ASKS && now !== ANSWERS_NO) return;
+    const surfer = need && !((this.u8[wram + AVATAR] ?? 0) & SURFING) ? findSurfer(this.u8, wram, rom) : null, wanted = surfer && surfer.metres < need ? ANSWERS_NO : ASKS;
+    if (now !== wanted) this.u32[at] = wanted;
+  }
+
+  /** The reason the hero cannot set out over the water in front of them, or null when the game should decide as usual. */
+  stopsSurf(): string | null {
+    if (!this.hw || this.callback !== ON_MAP || !this.black.ready) return null;
+    const { u8 } = this, { wram, rom, iwram } = this.hw, need = NEEDS[this.water], map = this.savedMap(), way = this.hero()?.way;
+    if (!need || !map || !way || u8[iwram + CONTROLS_LOCKED] || (u8[wram + AVATAR] ?? 0) & SURFING || !OUTDOORS.has(u8[wram + MAP_TYPE] ?? 0)) return null;
+    const save = (this.u32[(iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000, [dx, dy] = STEPS[way];
+    if (!((u8[wram + save + SURF_BADGE] ?? 0) & SURF_BADGE_BIT) || !this.world.isWater(this.memory(), map, map.heroX + dx, map.heroY + dy)) return null;
+    const surfer = findSurfer(u8, wram, rom);
+    if (!surfer || surfer.metres >= need) return null;
+    this.tell(`The sea is ${this.water}. ${surfer.name} is ${surfer.metres.toFixed(1)} m; you need ${need.toFixed(1)} m or calmer weather.`);
+    return this.notice.text;
+  }
+
+  private tell(text: string): void { this.notice = { text, at: performance.now() }; }
+
+  private memory() { const { u8, u16, u32 } = this, { wram, rom, vram } = this.hw as Hardware; return { u8, u16, u32, wram, rom, vram }; }
+
+  private drawNotice(g: CanvasRenderingContext2D, now: number): void {
+    const age = now - this.notice.at;
+    if (age > NOTICE) return;
+    g.save();
+    g.globalAlpha = Math.min(1, age / 160, (NOTICE - age) / 400);
+    g.font = '600 24px system-ui, sans-serif';
+    const wide = Math.min(this.out.width - 40, g.measureText(this.notice.text).width + 48), x = (this.out.width - wide) / 2;
+    g.fillStyle = 'rgba(18, 23, 35, 0.94)';
+    g.fillRect(x, 24, wide, 52);
+    g.fillStyle = '#4aa8ff';
+    g.fillRect(x, 24, 4, 52);
+    g.fillStyle = '#f2f6fa';
+    g.textBaseline = 'middle';
+    g.fillText(this.notice.text, x + 26, 51, wide - 40);
+    g.restore();
+  }
+
+  get callback(): number { return this.hw ? this.u32[(this.hw.iwram + CB2_ADDRESS) >> 2] ?? 0 : 0; }
+
+  private isRom(p: number): boolean {
+    return p > 0 && p + 0xb0 < this.u8.length && this.u8[p + 0xac] === 0x42 && this.u8[p + 0xad] === 0x50 && this.u8[p + 0xae] === 0x45 && this.u8[p + 0xaf] === 0x45;
+  }
+
+  /** The emulator keeps its RAM pointers side by side, followed by the I/O registers; video memory sits in the same structure. */
+  private locate(): Hardware[] {
+    const { u32 } = this, found: Hardware[] = [];
+    for (let i = 3; i < u32.length - 0x4000; i++) {
+      const rom = u32[i] ?? 0;
+      if (rom < 0x10000 || rom & 3 || !this.isRom(rom)) continue;
+      const iwram = u32[i - 1] ?? 0, wram = u32[i - 2] ?? 0;
+      if (iwram < 0x10000 || wram < 0x10000 || iwram & 3 || wram & 3 || iwram >= this.u8.length || wram >= this.u8.length) continue;
+      const video = this.locateVideo(i);
+      if (video) found.push({ rom, io: (i + 1) * 4, iwram, wram, ...video });
+    }
+    return found;
+  }
+
+  private locateVideo(from: number): { palette: number; vram: number; oam: number } | null {
+    const { u16, u32 } = this;
+    for (let i = Math.max(0x100, from - 0x4000); i < from + 0x4000; i++) {
+      const vram = u32[i] ?? 0;
+      if (vram < 0x10000 || vram & 3 || vram + 0x18000 > this.u8.length) continue;
+      let colours = 0, valid = true;
+      for (let k = i * 2 - 512; k < i * 2 && valid; k++) { valid = (u16[k] ?? 0) < 0x8000; if (u16[k]) colours++; }
+      if (!valid || colours < 120) continue;
+      let shapes = 0;
+      for (let k = 0; k < 128; k++) if (((u16[(i + 1) * 2 + k * 4] ?? 0) >> 14) < 3) shapes++;
+      if (shapes === 128) return { palette: i * 4 - 0x400, vram, oam: (i + 1) * 4 };
+    }
+    return null;
+  }
+
+  /** Returns true when the depth view was drawn; menus and battles keep the normal picture. */
+  draw(): boolean {
+    if (!this.connect() || !this.hw) return false;
+    if (!this.on) { if (this.callback === ON_MAP) this.weather(performance.now()); return false; }
+    const io = this.hw.io >> 1, dispcnt = this.u16[io] ?? 0;
+    if (!(dispcnt & 0xf00)) return false;
+    if ((dispcnt & 7) !== 0 || dispcnt & 0x80) return false;
+    const ctx = this.out.getContext('2d');
+    if (!ctx) return false;
+    if (this.callback === IN_BATTLE && this.solid3d) return this.drawBattle(ctx);
+    if (this.callback === MEETING_BIRCH) return this.battle.introduce(ctx, { u8: this.u8, u16: this.u16, ...this.hw }, this.colours(), (bg, x, y) => this.pixel(bg, x, y), performance.now());
+    if (this.callback !== ON_MAP && this.callback !== BATTLE_STARTING) return false;
+    const colours = this.colours();
+    const scroll = () => [this.u16[io + 10] ?? 0, this.u16[io + 11] ?? 0] as const;
+    let [sx, sy] = scroll();
+    this.drawGround(colours, dispcnt);
+    // The game runs on its own thread; if it scrolled while we were reading, read again so layers stay in step.
+    if (scroll().join() !== `${sx},${sy}`) { [sx, sy] = scroll(); this.drawGround(colours, dispcnt); }
+    const now = performance.now(), { outdoors, light } = this.weather(now);
+    const starting = this.callback === BATTLE_STARTING, lit = this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }) > NEARLY_BLACK;
+    if (!starting) this.track(sx, sy);
+    const map = this.findMap();
+    const { u8, u16, u32, hw } = this, room = u8[hw.wram + MAP_TYPE] === ROOM;
+    if (map && (outdoors || room) && this.solid3d) {
+      this.world.render(ctx, { u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, colours, map, this.actors(colours, false), light, room, outdoors && lit ? { water: this.water, now } : null);
+      this.drawLight(ctx, light);
+      if (outdoors && lit) this.ambience.draw(ctx, now, this.travelled.x, this.travelled.y, light.lamp, light.calm);
+      if (lit) this.sky.draw(ctx, now, this.travelled.x * ZOOM, this.travelled.y * ZOOM);
+      this.drawOverlay(ctx, colours, dispcnt);
+      this.drawNotice(ctx, now);
+      return true;
+    }
+    const solid = map ? this.findSolid(map) : [];
+    this.drawStanding(colours, dispcnt, solid);
+    const left = this.out.width / 2 - (W / 2) * ZOOM, top = this.out.height / 2 - (H / 2) * ZOOM;
+    const place = (g: CanvasRenderingContext2D, image: HTMLCanvasElement, dx = 0, dy = 0) =>
+      g.drawImage(image, left + dx * ZOOM, top + (dy - ABOVE) * ZOOM, W * ZOOM, GROUND_H * ZOOM);
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, this.out.width, this.out.height);
+    place(ctx, this.ground);
+    this.castShadows();
+    ctx.globalAlpha = light.shadow;
+    ctx.filter = 'blur(3px)';
+    place(ctx, this.shade, light.sx, light.sy);
+    ctx.filter = 'none';
+    ctx.globalAlpha = 1;
+    place(ctx, this.standing);
+    this.drawActors(ctx, colours, left, top);
+    this.drawLight(ctx, light);
+    this.sky.draw(ctx, now, this.travelled.x * ZOOM, this.travelled.y * ZOOM);
+    this.drawOverlay(ctx, colours, dispcnt);
+    return true;
+  }
+
+  private connect(): boolean {
+    if (!this.u8.length) return false;
+    if (!this.hw) {
+      // A restarted game leaves a dead copy of itself in memory. Only the live one keeps counting frames.
+      const live = this.candidates.find(({ hw, frame }) => this.u32[(hw.iwram + FRAME_COUNTER) >> 2] !== frame);
+      if (!live) {
+        if (performance.now() < this.nextSearch) return false;
+        this.candidates = this.locate().map((hw) => ({ hw, frame: this.u32[(hw.iwram + FRAME_COUNTER) >> 2] ?? 0 }));
+        this.nextSearch = performance.now() + 1000;
+        return false;
+      }
+      this.hw = live.hw;
+    }
+    const io = this.hw.io >> 1, dispcnt = this.u16[io] ?? 0;
+    if (this.u32[(this.hw.io >> 2) - 1] !== this.hw.rom || this.u32[(this.hw.oam >> 2) - 1] !== this.hw.vram) { this.reset(); return false; }
+    // Restarting the game moves its memory; an empty display that stays empty means we are reading the old copy.
+    this.blank = dispcnt & 0xf00 ? 0 : this.blank + 1;
+    if (this.blank > 30) { this.reset(); this.blank = 0; return false; }
+    return true;
+  }
+
+  /** The map stays loaded during a battle, so it can be drawn again behind the fighters. */
+  private drawBattle(ctx: CanvasRenderingContext2D): boolean {
+    const { u8, u16, u32 } = this, hw = this.hw as Hardware, type = u8[hw.wram + MAP_TYPE] ?? 0, outdoors = OUTDOORS.has(type);
+    const terrain = outdoors ? 'field' : type === UNDERGROUND ? 'cave' : type === UNDERWATER ? 'deep' : 'room', map = this.savedMap();
+    if (!map) return false;
+    const now = performance.now(), light = this.sky.update(now, outdoors), { pan, zoom, shakeX, shakeY } = this.battle.camera(now), memory = { u8, u16, ...hw };
+    ctx.save();
+    ctx.translate(shakeX, shakeY);
+    this.world.stage(ctx, { u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, terrain, light, pan, zoom, now);
+    this.drawLight(ctx, { ...light, lamp: light.lamp * 0.6, dark: light.dark * 0.8 });
+    if (outdoors) {
+      this.world.shine(ctx, light, now);
+      this.ambience.draw(ctx, now, this.travelled.x, this.travelled.y, light.lamp, light.calm);
+    }
+    this.sky.draw(ctx, now, pan * ZOOM, 0);
+    const fade = this.battle.fade(memory);
+    if (fade < 0.97 || fade > 1.03) {
+      ctx.fillStyle = fade < 1 ? `rgba(0, 0, 0, ${1 - fade})` : `rgba(255, 255, 255, ${Math.min(1, (fade - 1) * 2)})`;
+      ctx.fillRect(-20, -20, this.out.width + 40, this.out.height + 40);
+    }
+    this.battle.draw(ctx, memory, this.colours(), (bg, x, y) => this.pixel(bg, x, y), light.tint, now);
+    ctx.restore();
+    return true;
+  }
+
+  private savedMap(): MapView | null {
+    const { iwram, wram } = this.hw as Hardware, { u16, u32 } = this, save = (u32[(iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000;
+    const data = (u32[(iwram + MAP_LAYOUT + 8) >> 2] ?? 0) - 0x02000000, width = u32[(iwram + MAP_LAYOUT) >> 2] ?? 0, height = u32[(iwram + MAP_LAYOUT + 4) >> 2] ?? 0;
+    if (save < 0 || save > 0x3fffc || save & 3 || data < 0 || data & 1 || width > 512 || height > 512 || data + width * height * 2 > 0x40000) return null;
+    return { data, width, height, heroX: u16[(wram + save) >> 1] ?? 0, heroY: u16[(wram + save + 2) >> 1] ?? 0, left: HERO_X, top: HERO_Y };
+  }
+
+  private colours(): Uint32Array {
+    const out = new Uint32Array(512), at = (this.hw as Hardware).palette >> 1;
+    for (let i = 0; i < 512; i++) {
+      const c = this.u16[at + i] ?? 0, r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
+      out[i] = 0xff000000 | (((b << 3) | (b >> 2)) << 16) | (((g << 3) | (g >> 2)) << 8) | ((r << 3) | (r >> 2));
+    }
+    return out;
+  }
+
+  private castShadows(): void {
+    const g = this.shade.getContext('2d');
+    if (!g) return;
+    g.globalCompositeOperation = 'copy';
+    g.drawImage(this.standing, 0, 0);
+    g.globalCompositeOperation = 'source-in';
+    g.fillStyle = '#0b1230';
+    g.fillRect(0, 0, W, GROUND_H);
+  }
+
+  private track(sx: number, sy: number): void {
+    const t = this.travelled, near = (d: number) => ((((d + 128) % 256) + 256) % 256) - 128;
+    const dx = near(sx - t.sx), dy = near(sy - t.sy);
+    if (Math.abs(dx) < 32 && Math.abs(dy) < 32) { t.x += dx; t.y += dy; }
+    t.sx = sx;
+    t.sy = sy;
+  }
+
+  private drawLight(g: CanvasRenderingContext2D, light: Light): void {
+    const x = this.out.width / 2, y = this.out.height / 2, { width: w, height: h } = this.out;
+    g.globalCompositeOperation = 'multiply';
+    g.fillStyle = `rgb(${light.tint.map(Math.round).join(',')})`;
+    g.fillRect(0, 0, w, h);
+    const edge = g.createRadialGradient(x, y, 140, x, y, w * 0.66);
+    edge.addColorStop(0, 'rgba(16, 20, 56, 0)');
+    edge.addColorStop(1, `rgba(16, 20, 56, ${light.dark})`);
+    g.fillStyle = edge;
+    g.fillRect(0, 0, w, h);
+    if (light.lamp > 0.02) {
+      g.globalCompositeOperation = 'soft-light';
+      const lamp = g.createRadialGradient(x, y, 10, x, y, 270);
+      lamp.addColorStop(0, `rgba(255, 214, 140, ${0.85 * light.lamp})`);
+      lamp.addColorStop(1, 'rgba(255, 190, 110, 0)');
+      g.fillStyle = lamp;
+      g.fillRect(0, 0, w, h);
+    }
+    g.globalCompositeOperation = 'source-over';
+  }
+
+  private pixel(bg: number, x: number, y: number): number {
+    const { io, vram } = this.hw as Hardware, control = this.u16[(io >> 1) + 4 + bg] ?? 0;
+    const sx = x + (this.u16[(io >> 1) + 8 + bg * 2] ?? 0), sy = y + (this.u16[(io >> 1) + 9 + bg * 2] ?? 0);
+    const wide = control & 0x4000 ? 1 : 0, block = ((control >> 8) & 31) + (wide && sx & 256 ? 1 : 0) + (control & 0x8000 && sy & 256 ? 1 + wide : 0);
+    const entry = this.u16[(vram + block * 0x800 + ((sy >> 3) & 31) * 64 + ((sx >> 3) & 31) * 2) >> 1] ?? 0;
+    const tx = entry & 0x400 ? 7 - (sx & 7) : sx & 7, ty = entry & 0x800 ? 7 - (sy & 7) : sy & 7;
+    const pair = this.u8[vram + ((control >> 2) & 3) * 0x4000 + (entry & 0x3ff) * 32 + ty * 4 + (tx >> 1)] ?? 0;
+    const c = tx & 1 ? pair >> 4 : pair & 15;
+    return c ? ((entry >> 12) << 4) | c : 0;
+  }
+
+  private drawGround(colours: Uint32Array, dispcnt: number): void {
+    const image = new ImageData(W, GROUND_H), px = new Uint32Array(image.data.buffer), at = (this.hw as Hardware).io >> 1;
+    const layers = [1, 2, 3].filter((b) => dispcnt & (0x100 << b))
+      .map((bg) => ({ bg, priority: (this.u16[at + 4 + bg] ?? 0) & 3 }))
+      .sort((a, b) => a.priority - b.priority || a.bg - b.bg);
+    this.cover.fill(4);
+    for (let y = 0; y < GROUND_H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      px[i] = colours[0] ?? 0;
+      for (const { bg, priority } of layers) {
+        const c = this.pixel(bg, x, y - ABOVE);
+        if (c) { px[i] = colours[c] ?? 0; this.cover[i] = priority; break; }
+      }
+    }
+    this.ground.getContext('2d')?.putImageData(image, 0, 0);
+  }
+
+  private actors(colours: Uint32Array, masked: boolean): Actor[] {
+    const { oam, vram } = this.hw as Hardware, found: Actor[] = [], hero = this.black.ready ? this.heroNow() : null, black = this.look.art === 'black', surfer = hero?.gait === 'swim' ? findSurfer(this.u8, (this.hw as Hardware).wram, (this.hw as Hardware).rom) : null;
+    for (let n = 127; n >= 0; n--) {
+      const at = (oam >> 1) + n * 4, a = this.u16[at] ?? 0, b = this.u16[at + 1] ?? 0, c = this.u16[at + 2] ?? 0;
+      if ((a & 0x300) === 0x200 || a & 0x2000 || (a & 0xc00) === 0x800) continue;
+      const shape = SIZES[a >> 14]?.[b >> 14];
+      if (!shape) continue;
+      const [w, h] = shape, affine = a & 0x100;
+      const x0 = (b & 0x1ff) >= W ? (b & 0x1ff) - 512 : b & 0x1ff, y0 = (a & 255) >= H ? (a & 255) - 256 : a & 255;
+      if (x0 <= -w || y0 <= -h) continue;
+      if (hero && (c & 0x3ff) === hero.tile && h === 32 && c >> 12 === hero.bank) {
+        const frame = black ? this.black.walker(this.look.slot, hero.gait, hero.way, hero.step) : null;
+        if (hero.gait === 'swim' && surfer && w === 32) {
+          const image = this.afloat(surfer, hero.way, frame ?? this.fromScreen(c, (b & 0x1000) !== 0));
+          if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 30 - WATERLINE, w: 64, h: 64, shadow: false, size: black ? HERO_SIZE : 1 }); continue; }
+        }
+        if (frame) {
+          const image = new ImageData(64, 64);
+          for (let y = 0; y < 32; y++) image.data.set(frame.data.subarray(y * 128, y * 128 + 128), y * 256);
+          this.follow(image, hero.bank, colours);
+          found.push({ image, x: x0 + w / 2 - 16, y: y0, w: 32, h: 32, shadow: true, size: HERO_SIZE });
+          continue;
+        }
+      }
+      if (surfer && (c & 0x3ff) === hero?.float) { this.raft = { tile: hero.float, way: hero.way, at: performance.now() }; continue; }
+      // Hopping ashore, the game leaves its blue shape in the water for a moment. The Pokemon waits there instead.
+      if (hero && !surfer && (c & 0x3ff) === this.raft.tile && w === 32 && h === 32 && performance.now() - this.raft.at < LEAVING) {
+        const ride = findSurfer(this.u8, (this.hw as Hardware).wram, (this.hw as Hardware).rom), image = ride && this.afloat(ride, this.raft.way, null);
+        if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 22 - WATERLINE, w: 64, h: 64, shadow: false, size: black ? HERO_SIZE : 1 }); continue; }
+      }
+      const image = new ImageData(64, 64), px = new Uint32Array(image.data.buffer), priority = (c >> 10) & 3;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const gx = x0 + x, gy = y0 + y + ABOVE;
+        if (masked && gx >= 0 && gx < W && gy >= 0 && gy < GROUND_H && (this.cover[gy * W + gx] ?? 4) < priority) continue;
+        const sx = !affine && b & 0x1000 ? w - 1 - x : x, sy = !affine && b & 0x2000 ? h - 1 - y : y;
+        const tile = (c & 0x3ff) + (sy >> 3) * (w >> 3) + (sx >> 3);
+        const pair = this.u8[vram + 0x10000 + (tile & 0x3ff) * 32 + (sy & 7) * 4 + ((sx & 7) >> 1)] ?? 0;
+        const v = sx & 1 ? pair >> 4 : pair & 15;
+        if (v) px[y * 64 + x] = colours[256 + ((c >> 12) << 4) + v] ?? 0;
+      }
+      found.push({ image, x: x0, y: y0, w, h, shadow: priority === 2 && h === 32 && w <= 32 });
+    }
+    return found;
+  }
+
+  private watchWater(next: Water): void {
+    if (next === this.water) return;
+    this.water = next;
+    if ((this.u8[(this.hw as Hardware).wram + AVATAR] ?? 0) & SURFING) this.tell(next === 'calm' ? 'The sea is calm again.' : next === 'choppy' ? 'The sea is getting choppy.' : 'The sea is turning rough. Hold on!');
+  }
+
+  /** The game drops the hero's details a moment before a battle starts, so keep the last ones while the same picture is showing. */
+  private heroNow(): Hero | null {
+    const { oam } = this.hw as Hardware, live = this.hero(), now = performance.now();
+    const showing = (h: Hero) => Array.from({ length: 128 }, (_, n) => (oam >> 1) + n * 4).some((at) => ((this.u16[at] ?? 0) & 0x300) !== 0x200 && ((this.u16[at + 2] ?? 0) & 0x3ff) === h.tile && (this.u16[at + 2] ?? 0) >> 12 === h.bank);
+    if (live && showing(live)) { this.last = { hero: live, at: now }; return live; }
+    return this.last && now - this.last.at < KEEP_HERO && showing(this.last.hero) ? this.last.hero : live;
+  }
+
+  /** Fades our artwork exactly as the game is fading the hero's own colours. */
+  private follow(image: ImageData, bank: number, colours: Uint32Array): void {
+    const { wram } = this.hw as Hardware, at = ((wram + UNFADED) >> 1) + 256 + bank * 16;
+    for (let k = 0; k < 3; k++) {
+      const full = Array.from({ length: 15 }, (_, i) => (((this.u16[at + 1 + i] ?? 0) >> (k * 5)) & 31) * 8.226), now = full.map((_, i) => ((colours[257 + bank * 16 + i] ?? 0) >> (k * 8)) & 255);
+      const low = full.indexOf(Math.min(...full)), high = full.indexOf(Math.max(...full)), range = (full[high] ?? 0) - (full[low] ?? 0);
+      const scale = range > 24 ? Math.max(0, Math.min(1, ((now[high] ?? 0) - (now[low] ?? 0)) / range)) : 1, add = (now[low] ?? 0) - (full[low] ?? 0) * scale;
+      if (scale > 0.98 && Math.abs(add) < 3) continue;
+      for (let i = k; i < image.data.length; i += 4) image.data[i] = (image.data[i] ?? 0) * scale + add;
+    }
+  }
+
+  /** Emerald's own hero, scaled so both heroes sit at the same size. */
+  private fromScreen(word: number, flip: boolean): ImageData {
+    const { vram, wram } = this.hw as Hardware, colour = (i: number) => { const c = this.u16[((wram + UNFADED) >> 1) + i] ?? 0; return (0xff000000 | (((c >> 10) & 31) << 19) | (((c >> 5) & 31) << 11) | ((c & 31) << 3)) >>> 0; }, image = new ImageData(32, 32), px = new Uint32Array(image.data.buffer);
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+      const sx = flip ? 31 - x : x, pair = this.u8[vram + 0x10000 + (((word & 0x3ff) + (y >> 3) * 4 + (sx >> 3)) & 0x3ff) * 32 + (y & 7) * 4 + ((sx & 7) >> 1)] ?? 0, v = sx & 1 ? pair >> 4 : pair & 15;
+      if (v) px[y * 32 + x] = colour(256 + ((word >> 12) << 4) + v);
+    }
+    return image;
+  }
+
+  /** The hero riding a Pokemon that swims low in the water. Rougher water throws them about more. */
+  private afloat(surfer: Surfer, way: Way, rider: ImageData | null): ImageData | null {
+    const now = performance.now(), t = this.travelled, S = 64;
+    if (t.x !== this.moved.x || t.y !== this.moved.y) this.moved = { x: t.x, y: t.y, at: now };
+    const going = now - this.moved.at < 160, body = this.black.swimmer(surfer.dex, surfer.shiny, way, Math.floor(now / (going ? 190 : 480)) & 1);
+    if (!body) return null;
+    const image = new ImageData(S, S), px = new Uint32Array(image.data.buffer), person = rider ? new Uint32Array(rider.data.buffer) : null;
+    const swell = this.water === 'rough' ? 2.4 : this.water === 'choppy' ? 1.6 : 0.8, pace = this.water === 'rough' ? 280 : going ? 330 : 520;
+    const bob = Math.round(Math.sin(now / pace) * swell), late = Math.round(Math.sin(now / pace - 0.7) * swell);
+    const { wide, tall } = body, deep = Math.max(3, Math.round(tall * 0.24)), left = 32 - (wide >> 1), top = WATERLINE - tall + deep + bob, half = wide / 2, small = wide < 26;
+    const swim = () => {
+      for (let y = 0; y < tall; y++) for (let x = 0; x < wide; x++) {
+        const c = body.px[y * wide + x] ?? 0, at = (top + y) * S + left + x;
+        if (!c || top + y < 0 || top + y >= S || left + x < 0 || left + x >= S) continue;
+        if (top + y < WATERLINE) px[at] = c;
+        else if (!px[at]) px[at] = (0x70000000 | ((((c >> 16) & 255) + 190 * 2) / 3) << 16 | ((((c >> 8) & 255) + 90 * 2) / 3) << 8 | ((c & 255) + 60 * 2) / 3) >>> 0;
+      }
+    };
+    const seat = Math.round(top + tall * (way === 'down' ? 0.34 : way === 'up' ? 0.62 : small ? 0.6 : 0.42)) - bob + late, back = (way === 'left' ? 1 : way === 'right' ? -1 : 0) * (small ? 4 : Math.round(3 + wide * 0.16));
+    const sit = () => {
+      for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+        const c = person?.[y * 32 + x] ?? 0, row = seat - 29 + y;
+        if (c >>> 24 && row >= 0 && row < WATERLINE) px[row * S + 16 + back + x] = c;
+      }
+    };
+    if (way === 'down') { sit(); swim(); } else { swim(); sit(); }
+    const foam = (x: number, y: number, strength: number) => {
+      const i = Math.round(y) * S + Math.round(x);
+      if (x >= 0 && x < S - 0.5 && y >= 0 && y < S - 0.5 && (px[i] ?? 0) >>> 24 < 200) px[i] = ((Math.round(strength * 255) << 24) | 0xfff4e0) >>> 0;
+    };
+    const arc = (reach: number, strength: number, gap: number) => {
+      const count = Math.round(reach * 3.2);
+      for (let a = 0; a <= count; a++) if ((a + gap) % 7 < 5) foam(32 + Math.cos((a / count) * Math.PI) * reach, WATERLINE + Math.sin((a / count) * Math.PI) * reach * 0.2, strength);
+    };
+    const spread = (now / (going ? 700 : 1500)) % 1;
+    arc(half, 0.9, Math.floor(now / 220));
+    if (!going) { arc(half + 1 + spread * 6, 0.6 * (1 - spread), 0); return image; }
+    const [dx, dy] = STEPS[way];
+    for (let n = 0; n < 16; n++) for (const side of [-1, 1]) {
+      if ((n + Math.floor(now / 70)) % 5 === 0) continue;
+      const strength = 0.85 * (1 - n / 16);
+      if (dx) foam(32 - dx * (half - 3 + n), WATERLINE + side * (1 + n * 0.28), strength);
+      else foam(32 + side * (half - 1 + n * 0.45), WATERLINE - dy * n * 0.75, strength);
+    }
+    for (let n = 0; n < 5; n++) {
+      const life = (now / 260 + n / 5) % 1, side = n % 2 ? 1 : -1;
+      foam(32 + dx * (half + life * 3) + (dx ? 0 : side * (half * 0.5 + life * 4)), WATERLINE - Math.sin(life * Math.PI) * 4 + (dy > 0 ? 3 : 0), 0.95 * (1 - life * 0.5));
+    }
+    return image;
+  }
+
+  /** What the hero is doing right now, read from the animation frame the game has chosen. */
+  private hero(): Hero | null {
+    const { wram, rom } = this.hw as Hardware, { u8, u16, u32 } = this, flags = u8[wram + AVATAR] ?? 0, sprite = wram + SPRITES + (u8[wram + AVATAR + 4] ?? 0) * SPRITE_SIZE;
+    const way = WAYS[(u8[wram + OBJECTS + (u8[wram + AVATAR + 5] ?? 0) * OBJECT_SIZE + 0x18] ?? 0) & 15], host = (p: number) => (p >= 0x08000000 && p < 0x09000000 && !(p & 3) ? p - 0x08000000 + rom : 0);
+    const table = host(u32[(sprite + 8) >> 2] ?? 0), list = table && host(u32[(table >> 2) + (u8[sprite + 0x2a] ?? 0)] ?? 0);
+    if (!way || !list) return null;
+    const n = u16[(list + (u8[sprite + 0x2b] ?? 0) * 4) >> 1] ?? 0, held = u16[(sprite + 4) >> 1] ?? 0, ran = n >= 9 && n < 18, k = ran ? n - 9 : n;
+    const gait: Gait = flags & 8 ? 'swim' : flags & 6 ? 'bike' : ran ? 'run' : 'walk';
+    const object = wram + OBJECTS + (u8[wram + AVATAR + 5] ?? 0) * OBJECT_SIZE, float = (u16[(wram + SPRITES + (u8[object + FLOAT_SPRITE] ?? 0) * SPRITE_SIZE + 4) >> 1] ?? 0) & 0x3ff;
+    return { float, tile: held & 0x3ff, bank: held >> 12, way, step: k >= 3 && k < 9 ? 1 + ((k - 3) & 1) : 0, gait };
+  }
+
+  private drawActors(g: CanvasRenderingContext2D, colours: Uint32Array, left: number, top: number): void {
+    for (const { image, x, y, w, h, shadow, size = 1 } of this.actors(colours, true)) {
+      if (shadow) {
+        g.fillStyle = 'rgba(11, 18, 48, 0.28)';
+        g.beginPath();
+        g.ellipse(left + (x + w / 2 + 1) * ZOOM, top + (y + h - 1) * ZOOM, 7 * ZOOM, 2.5 * ZOOM, 0, 0, Math.PI * 2);
+        g.fill();
+      }
+      this.piece.getContext('2d')?.putImageData(image, 0, 0);
+      g.drawImage(this.piece, 0, 0, w, h, left + (x + (w * (1 - size)) / 2) * ZOOM, top + (y + h * (1 - size)) * ZOOM, w * size * ZOOM, h * size * ZOOM);
+    }
+  }
+
+  /** Reads the live map and works out where the hero's square sits in the picture, including mid-step. */
+  private findMap(): MapView | null {
+    const { io, iwram, wram } = this.hw as Hardware, { u16, u32, u8 } = this;
+    const type = u8[wram + MAP_TYPE] ?? 0;
+    if (!OUTDOORS.has(type) && !(type === ROOM && this.solid3d)) { this.anchor = null; return null; }
+    const save = (u32[(iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000, map = (u32[(iwram + MAP_LAYOUT + 8) >> 2] ?? 0) - 0x02000000;
+    const width = u32[(iwram + MAP_LAYOUT) >> 2] ?? 0, height = u32[(iwram + MAP_LAYOUT + 4) >> 2] ?? 0;
+    if (save < 0 || save > 0x3fffc || save & 3 || map < 0 || map & 1 || width > 512 || height > 512 || map + width * height * 2 > 0x40000) return null;
+    const heroX = u16[(wram + save) >> 1] ?? 0, heroY = u16[(wram + save + 2) >> 1] ?? 0;
+    const scrollX = u16[(io >> 1) + 10] ?? 0, scrollY = u16[(io >> 1) + 11] ?? 0, key = `${u32[(wram + MAP_HEADER) >> 2]}:${width}x${height}`;
+    // The game shakes its scroll values to ripple the screen as a battle starts, so hold the map where it was.
+    if (this.callback === BATTLE_STARTING && this.still?.key === key && this.still.view.heroX === heroX && this.still.view.heroY === heroY) return this.still.view;
+    const column = (scrollX + HERO_X) / 16, line = (scrollY + HERO_Y) / 16;
+    // A step always starts by moving the hero's square, so a small offset tells us which way the picture is heading.
+    const target = (v: number) => (v % 1 < 0.5 ? Math.ceil(v) : Math.floor(v));
+    const resting = Number.isInteger(column) && Number.isInteger(line), old = this.anchor;
+    const kept = old && old.map === key && Math.abs(heroX - old.x) <= 2 && Math.abs(heroY - old.y) <= 2;
+    // The hero's square changes a moment before the picture starts to scroll. Measuring in that gap would shift the whole map by a square.
+    const agrees = old && (heroX - column - old.dx) % 16 === 0 && (heroY - line - old.dy) % 16 === 0;
+    this.unsettled = resting && kept && !agrees ? this.unsettled + 1 : 0;
+    const a = kept && (!resting || this.unsettled < SETTLE_FRAMES) ? { ...old, x: heroX, y: heroY } : { x: heroX, y: heroY, dx: heroX - target(column), dy: heroY - target(line), map: key };
+    this.anchor = a;
+    // Mid-step the game has already moved the hero's square, so measure how far the picture still lags behind it.
+    const lag = (hero: number, shown: number) => ((((hero - shown) % 16) + 24) % 16) - 8;
+    const left = HERO_X + lag(heroX, column + a.dx) * 16, top = HERO_Y + lag(heroY, line + a.dy) * 16;
+    const view = { data: map, width, height, heroX, heroY, left, top };
+    this.still = { view, key };
+    return view;
+  }
+
+  /** Finds the map squares the hero cannot walk through: trees, buildings, signs and fences. */
+  private findSolid({ data: map, width, height, heroX, heroY, left, top }: MapView): Square[] {
+    const { wram } = this.hw as Hardware, { u16 } = this;
+    const blocked = (mx: number, my: number) => {
+      const x = mx + MAP_BORDER, y = my + MAP_BORDER;
+      return x >= 0 && y >= 0 && x < width && y < height && ((u16[(wram + map + (y * width + x) * 2) >> 1] ?? 0) & 0xc00) !== 0;
+    };
+    const solid: Square[] = [];
+    const firstX = Math.floor(-left / 16), lastX = Math.ceil((W - left) / 16), firstY = Math.floor((-ABOVE - top) / 16), lastY = Math.ceil((GROUND_H - ABOVE - top) / 16);
+    for (let c = firstX; c < lastX; c++) for (let r = firstY; r < lastY; r++) {
+      if (blocked(heroX + c, heroY + r)) solid.push({ x: left + c * 16, top: top + r * 16 });
+    }
+    return solid;
+  }
+
+  /** Copies those squares without the grass behind them, so their shadows follow their shape. */
+  private drawStanding(colours: Uint32Array, dispcnt: number, solid: Square[]): void {
+    const image = new ImageData(W, GROUND_H), px = new Uint32Array(image.data.buffer);
+    const upper = [1, 2, 3].filter((b) => dispcnt & (0x100 << b));
+    for (const { x: left, top: ty } of solid) {
+      const layers = new Uint8Array(256), shown = new Uint8Array(256);
+      let raised = 0;
+      for (let i = 0; i < 256; i++) {
+        const x = left + (i & 15), y = ty + (i >> 4);
+        const hits = upper.map((bg) => this.pixel(bg, x, y)).filter((c) => c);
+        shown[i] = hits[0] ?? 0;
+        layers[i] = hits.length;
+        if (hits.length > 1) raised++;
+      }
+      const cutOut = raised > 64;
+      for (let i = 0; i < 256; i++) {
+        const x = left + (i & 15), y = ty + (i >> 4) + ABOVE;
+        if (x < 0 || x >= W || y < 0 || y >= GROUND_H) continue;
+        if (shown[i] && (!cutOut || (layers[i] ?? 0) > 1)) px[y * W + x] = colours[shown[i] ?? 0] ?? 0;
+      }
+    }
+    this.standing.getContext('2d')?.putImageData(image, 0, 0);
+  }
+
+  private drawOverlay(ctx: CanvasRenderingContext2D, colours: Uint32Array, dispcnt: number): void {
+    if (!(dispcnt & 0x100)) return;
+    const image = new ImageData(W, H), px = new Uint32Array(image.data.buffer);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const c = this.pixel(0, x, y);
+      if (c) px[y * W + x] = colours[c] ?? 0;
+    }
+    this.overlay.getContext('2d')?.putImageData(image, 0, 0);
+    ctx.drawImage(this.overlay, 0, 0, this.out.width, this.out.height);
+  }
+}

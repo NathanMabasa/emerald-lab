@@ -1,0 +1,35 @@
+:root { color-scheme: dark; --ink: #eef3ea; --bg: #131a17; --raised: #25312b; --go: #a8e05f; }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: grid; grid-template: auto minmax(200px, 1fr) auto / minmax(0, 1fr); background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, sans-serif; }
+header, footer { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 14px 20px; }
+h1 { font-size: 20px; margin: 0; }
+p { margin: 0; }
+header p { flex: 1; }
+footer p { flex-basis: 100%; color: #aebbb2; }
+#details { overflow-wrap: anywhere; font-size: 13px; }
+button, select, .button { font: inherit; font-weight: 600; color: var(--ink); background: var(--raised); border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+button:disabled { opacity: 0.45; cursor: default; }
+.primary { background: var(--go); color: #16210b; }
+.primary input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+:is(button, select, canvas):focus-visible, .button:focus-within { outline: 2px solid var(--go); outline-offset: 2px; }
+#play { display: flex; min-height: 0; background: var(--bg); }
+#hero:not([hidden]) { flex: none; display: grid; gap: 10px; align-content: start; width: 300px; max-width: 45vw; padding: 14px; overflow: hidden auto; }
+#hero label { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+#hero select { flex: 1; min-width: 0; }
+#colours { display: grid; gap: 8px; }
+#hero [hidden] { display: none; }
+#portrait { width: 260px; height: 160px; image-rendering: pixelated; justify-self: center; }
+#presets { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+#stage { flex: 1; min-width: 0; display: grid; place-items: center; position: relative; min-height: 0; background: #0a0e0c; container-type: size; }
+#screen { width: min(100cqw, 150cqh) !important; height: auto !important; aspect-ratio: 3 / 2; image-rendering: pixelated; background: #000; }
+#view { position: absolute; width: min(100cqw, 150cqh); aspect-ratio: 3 / 2; pointer-events: none; }
+#view[hidden] { display: none; }
+#stage[data-filter='soft'] #screen { image-rendering: auto; }
+#stage[data-filter='lcd']::after {
+  content: ''; position: absolute; width: min(100cqw, 150cqh); aspect-ratio: 3 / 2; pointer-events: none;
+  background: repeating-linear-gradient(0deg, #0004 0 1px, transparent 1px calc(100% / 160)), repeating-linear-gradient(90deg, #0004 0 1px, transparent 1px calc(100% / 240));
+}
+@media (max-width: 720px) {
+  #play { flex-direction: column; }
+  #hero:not([hidden]) { width: 100%; max-width: none; max-height: 55%; }
+}

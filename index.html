@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>ROM Lab</title>
+  </head>
+  <body>
+    <header>
+      <h1>ROM Lab</h1>
+      <p id="status" role="status">Open a .gba or .zip from your computer. It never leaves this browser.</p>
+      <label class="button primary">Open ROM<input id="rom" type="file" accept=".gba,.zip,.rom" /></label>
+    </header>
+    <div id="play">
+    <main id="stage" data-filter="sharp"><canvas id="screen" width="240" height="160" tabindex="0" aria-label="Game screen"></canvas><canvas id="view" hidden></canvas></main>
+    <section id="hero" aria-label="Your hero" hidden>
+      <canvas id="portrait" width="130" height="80" aria-label="Hero preview"></canvas>
+      <label>Hero <select id="art"><option value="game">Game original</option><option value="recolour">Original, my colours</option><option id="black-hero" value="black" hidden>Black hero</option></select></label>
+      <div id="presets"></div>
+      <div id="colours">
+      <label>Skin tone <input type="color" data-part="skin" /></label>
+      <label>Hair colour <input type="color" data-part="hair" /></label>
+      <label>Outfit colour <input type="color" data-part="outfit" /></label>
+      <label>Shirt colour <input type="color" data-part="shirt" /></label>
+      <label>Trim colour <input type="color" data-part="trim" /></label>
+      </div>
+      <p>Choose boy or girl in the game. Your colours show straight away.</p>
+    </section>
+    </div>
+    <footer>
+      <button id="pause" class="needs-game" disabled>Pause</button>
+      <label>Speed <select id="speed"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option></select></label>
+      <label>Slot <select id="slot"><option>1</option><option>2</option><option>3</option></select></label>
+      <button id="save-state" class="needs-game" disabled>Save state</button>
+      <button id="load-state" class="needs-game" disabled>Load state</button>
+      <button id="title" class="needs-game" disabled>Title screen</button>
+      <button id="download" class="needs-game" disabled>Download save</button>
+      <label>View <select id="camera"><option value="3d">3D world</option><option value="depth">Flat with light</option><option value="classic">Classic</option></select></label>
+      <label>Time <select id="time"><option value="auto">Real time</option><option value="7">Sunrise</option><option value="12">Day</option><option value="18">Sunset</option><option value="23">Night</option></select></label>
+      <label>Screen <select id="filter"><option value="sharp">Sharp</option><option value="soft">Soft</option><option value="lcd">LCD grid</option></select></label>
+      <button id="full" class="needs-game" disabled>Full screen</button>
+      <p>Arrows move, X is A, Z is B, A and S are L and R, Enter is Start, Backspace is Select. Hold Space to fast-forward. Controllers work too.</p>
+      <p id="details"></p>
+    </footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

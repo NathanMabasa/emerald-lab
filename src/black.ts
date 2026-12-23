@@ -1,0 +1,86 @@
+import type { Slot } from './hero';
+
+/** Artwork packed from the player's own copy of Pokemon Black by scripts/black.py. Missing pack means the original art is used. */
+const SPECIES = 386, SIDE = 96, HALF = (SIDE * SIDE) / 2, PALETTE = 64, MON = HALF * 2 + PALETTE * 2;
+const FRAMES = 44, FRAME = 32 * 32 * 4, POSE = 80 * 80 * 4, HERO = FRAMES * FRAME + POSE * 2;
+export interface Figure { px: Uint8Array; colours: Uint8Array; left: number; right: number; top: number; bottom: number }
+/** One frame of a Pokemon seen from the map's height, trimmed to its edges. */
+export interface Swimmer { px: Uint32Array; wide: number; tall: number }
+export type Way = 'up' | 'down' | 'left' | 'right';
+const WAYS: Way[] = ['up', 'down', 'left', 'right'];
+const CARRIES = 24, RUN = 12, BIKE = 24, SWIM = 40;
+export type Gait = 'walk' | 'run' | 'bike' | 'swim';
+
+export class Black {
+  private data: Uint8Array | null = null;
+  private readonly figures = new Map<string, Figure>();
+  private readonly swimmers = new Map<string, Swimmer>();
+  private readonly starts: number[] = [];
+
+  get ready(): boolean { return this.data !== null; }
+
+  async load(): Promise<void> {
+    try {
+      const r = await fetch('/art/black.pack', { headers: { 'x-rom-lab': '1' } });
+      if (!r.ok || !r.body) return;
+      const data = new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+      let at = SPECIES * MON + HERO * 2;
+      for (let n = 0; n < SPECIES; n++) { this.starts.push(at); at += 1 + PALETTE * 2 + 3 * (data[at] ?? 0) ** 2; }
+      if (data.length === at) this.data = data;
+    } catch { /* no pack: keep the original artwork */ }
+  }
+
+  mon(dex: number, back: boolean, shiny: boolean): Figure | null {
+    if (!this.data || dex < 1 || dex > SPECIES) return null;
+    const key = `${dex}${back}${shiny}`, known = this.figures.get(key);
+    if (known) return known;
+    const at = (dex - 1) * MON, from = at + (back ? HALF : 0), px = new Uint8Array(SIDE * SIDE), paint = at + HALF * 2 + (shiny ? PALETTE : 0);
+    let left = SIDE, right = 0, top = SIDE, bottom = 0;
+    for (let i = 0; i < px.length; i++) {
+      const v = (this.data[from + (i >> 1)] ?? 0) >> (i & 1 ? 4 : 0) & 15, x = i % SIDE, y = Math.floor(i / SIDE);
+      if (!v) continue;
+      px[i] = v;
+      left = Math.min(left, x); right = Math.max(right, x + 1); top = Math.min(top, y); bottom = Math.max(bottom, y + 1);
+    }
+    const figure = { px, colours: this.data.subarray(paint, paint + PALETTE), left, right, top, bottom };
+    this.figures.set(key, figure);
+    return figure;
+  }
+
+  /** beat is 0 or 1, the two halves of a stroke. */
+  swimmer(dex: number, shiny: boolean, way: Way, beat: number): Swimmer | null {
+    const start = this.starts[dex - 1], key = `${dex}${shiny}${way}${beat}`, known = this.swimmers.get(key);
+    if (known) return known;
+    if (!this.data || start === undefined) return null;
+    const { data } = this, side = data[start] ?? 32, paint = start + 1 + (shiny ? PALETTE : 0), frame = (way === 'up' ? 0 : way === 'down' ? 2 : 4) + beat, from = start + 1 + PALETTE * 2 + (frame * side * side) / 2;
+    const at = (x: number, y: number) => { const i = y * side + (way === 'right' ? side - 1 - x : x); return ((data[from + (i >> 1)] ?? 0) >> (i & 1 ? 4 : 0)) & 15; };
+    let left = side, right = 0, top = side, bottom = 0;
+    for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) if (at(x, y)) { left = Math.min(left, x); right = Math.max(right, x + 1); top = Math.min(top, y); bottom = Math.max(bottom, y + 1); }
+    const w = right - left, h = bottom - top, get = (x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? at(left + x, top + y) : 0);
+    // Small Pokemon grow enough to carry someone. Doubling along the edges first keeps their outline clean.
+    const grow = Math.max(1, Math.min(1.6, CARRIES / w)), wide = Math.round(w * grow), tall = Math.round(h * grow), px = new Uint32Array(wide * tall);
+    for (let y = 0; y < tall; y++) for (let x = 0; x < wide; x++) {
+      const u = Math.floor(((x + 0.5) / wide) * w * 2), v = Math.floor(((y + 0.5) / tall) * h * 2), cx = u >> 1, cy = v >> 1;
+      const beside = get(cx + (u & 1 ? 1 : -1), cy), above = get(cx, cy + (v & 1 ? 1 : -1)), across = get(cx + (u & 1 ? -1 : 1), cy), below = get(cx, cy + (v & 1 ? -1 : 1));
+      const c = grow > 1 && beside === above && beside !== below && above !== across ? beside : get(cx, cy);
+      if (c) px[y * wide + x] = (0xff000000 | ((data[paint + c * 4 + 2] ?? 0) << 16) | ((data[paint + c * 4 + 1] ?? 0) << 8) | (data[paint + c * 4] ?? 0)) >>> 0;
+    }
+    const swimmer = { px, wide, tall };
+    this.swimmers.set(key, swimmer);
+    return swimmer;
+  }
+
+  /** step is 0 standing, 1 and 2 for each foot. */
+  walker(slot: Slot, gait: Gait, way: Way, step: number): ImageData | null {
+    const facing = WAYS.indexOf(way);
+    return this.image(slot, (gait === 'swim' ? SWIM + facing : (gait === 'run' ? RUN : gait === 'bike' ? BIKE : 0) + facing * 3 + step) * FRAME, 32);
+  }
+
+  pose(slot: Slot, back: boolean): ImageData | null { return this.image(slot, FRAMES * FRAME + (back ? POSE : 0), 80); }
+
+  private image(slot: Slot, offset: number, side: number): ImageData | null {
+    if (!this.data) return null;
+    const at = SPECIES * MON + (slot === 'girl' ? HERO : 0) + offset;
+    return new ImageData(new Uint8ClampedArray(this.data.slice(at, at + side * side * 4)), side, side);
+  }
+}
