@@ -1,4 +1,4 @@
-import type { Black, Figure } from './black';
+import { type Black, type Figure, THROW } from './black';
 import { type Look, battleColour } from './hero';
 import { Panels } from './panels';
 import { unpack } from './world';
@@ -13,7 +13,7 @@ const SIZES = [[[8, 8], [16, 16], [32, 32], [64, 64]], [[16, 8], [32, 8], [32, 1
 const SPRITES = 0x20630, SPRITE_SIZE = 0x44, SPRITE_COUNT = 64, STATUS = 0x4c;
 const MON_COLOURS = 0x303678, SHINY_COLOURS = 0x304438, NATIONAL_NUMBER = 0x31dc82, LAST_SPECIES = 411;
 const TEXT_TOP = 112;
-const LOW_HEALTH = 0.25, FIGHTER_TINT = 0.55;
+const LOW_HEALTH = 0.25, THROW_STEPS = [2, 22, 48, 74], FIGHTER_TINT = 0.55;
 
 interface Fighter { species: number; hp: number; max: number; asleep: boolean }
 interface Place { x: number; y: number; pa: number; pb: number; pc: number; pd: number; flip: boolean; tile: number; bank: number; alpha: number }
@@ -31,7 +31,7 @@ export class Battle {
   private readonly panels = new Panels();
   private readonly stands: Stand[] = [];
   private readonly paints = new Map<number, Uint16Array>();
-  private readonly figure = Object.assign(document.createElement('canvas'), { width: 96, height: 96 });
+  private readonly figure = Object.assign(document.createElement('canvas'), { width: THROW.wide, height: 96 });
 
   constructor(private readonly black: Black, private readonly look: Look) {}
 
@@ -102,7 +102,7 @@ export class Battle {
     for (let n = 0; n < 128; n++) {
       const at = (oam >> 1) + n * 4, a = u16[at] ?? 0, b = u16[at + 1] ?? 0, c = u16[at + 2] ?? 0;
       if ((a & 0x300) === 0x200 || a >> 14 || b >> 14 !== 3 || c >> 12 !== bank) continue;
-      const pose = this.black.pose(this.look.slot, false), x = (b & 0x1ff) >= W ? (b & 0x1ff) - 512 : b & 0x1ff, y = (a & 255) >= H ? (a & 255) - 256 : a & 255;
+      const pose = this.black.pose(this.look.slot), x = (b & 0x1ff) >= W ? (b & 0x1ff) - 512 : b & 0x1ff, y = (a & 255) >= H ? (a & 255) - 256 : a & 255;
       if (!pose || x <= -64 || y <= -64) return false;
       this.scene(g, m, colours, pixel, display);
       const soft = (a & 0xc00) === 0x400 ? Math.min(16, (u16[(m.io >> 1) + 41] ?? 0) & 31) / 16 : 1;
@@ -175,7 +175,7 @@ export class Battle {
         const place = { x: x0 + boxW / 2, y: y0 + boxH / 2, pa, pb, pc, pd, flip: !affine && (b & 0x1000) !== 0, tile: c & 0x3ff, bank: c >> 12, alpha };
         if (this.swap(g, { u8, u16, wram, rom, vram }, colours, place, tint, now)) continue;
       }
-      const skin = wanted === 1 ? this.panels.skin(u16, ((wram + UNFADED_COLOURS) >> 1) + 256 + (c >> 12) * 16) : null;
+      const skin = wanted < 2 ? this.panels.skin(u16, ((wram + UNFADED_COLOURS) >> 1) + 256 + (c >> 12) * 16) : null;
       let lowest = -1, from = W, to = 0;
       for (let y = 0; y < boxH; y++) for (let x = 0; x < boxW; x++) {
         const dx = x0 + x, dy = y0 + y;
@@ -222,10 +222,10 @@ export class Battle {
     g.globalAlpha = at.alpha;
     g.imageSmoothingEnabled = false;
     if (this.look.art === 'black' && full.every((c, i) => !i || c === colour(i))) {
-      const pose = this.black.pose(this.look.slot, true);
+      const slid = this.slid(m, at), pose = this.black.thrower(this.look.slot, THROW_STEPS.filter((step) => slid >= step).length);
       if (pose) {
         this.show(pose);
-        g.drawImage(this.figure, 0, 0, 64, 80, (at.x - 40) * SCALE, (TEXT_TOP - 80) * SCALE, 64 * SCALE, 80 * SCALE);
+        g.drawImage(this.figure, 0, 0, THROW.wide, THROW.tall, (at.x - THROW.middle) * SCALE, (TEXT_TOP - THROW.tall) * SCALE, THROW.wide * SCALE, THROW.tall * SCALE);
         g.restore();
         return true;
       }
@@ -260,9 +260,18 @@ export class Battle {
     return true;
   }
 
+  /** How far the game has slid a fighter to the left of its place. The hero throws while sliding away. */
+  private slid({ u16, wram }: Pick<BattleMemory, 'u16' | 'wram'>, at: Place): number {
+    for (let n = 0; n < SPRITE_COUNT; n++) {
+      const s = (wram + SPRITES + n * SPRITE_SIZE) >> 1, look = u16[s + 2] ?? 0;
+      if ((look & 0x3ff) === at.tile && look >> 12 === at.bank && (u16[s + 0x3e / 2] ?? 0) & 1) return -(((u16[s + 0x24 / 2] ?? 0) << 16) >> 16);
+    }
+    return 0;
+  }
+
   private show(image: ImageData): void {
     const f = this.figure.getContext('2d');
-    f?.clearRect(0, 0, 96, 96);
+    f?.clearRect(0, 0, THROW.wide, 96);
     f?.putImageData(image, 0, 0);
   }
 

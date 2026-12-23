@@ -2,7 +2,9 @@ import type { Slot } from './hero';
 
 /** Artwork packed from the player's own copy of Pokemon Black by scripts/black.py. Missing pack means the original art is used. */
 const SPECIES = 386, SIDE = 96, HALF = (SIDE * SIDE) / 2, PALETTE = 64, MON = HALF * 2 + PALETTE * 2;
-const FRAMES = 44, FRAME = 32 * 32 * 4, POSE = 80 * 80 * 4, HERO = FRAMES * FRAME + POSE * 2;
+const FRAMES = 44, FRAME = 32 * 32 * 4, POSE = 80 * 80 * 4;
+export const THROW = { wide: 112, tall: 80, middle: 60, beats: 5 };
+const BEAT = THROW.wide * THROW.tall * 4, HERO = FRAMES * FRAME + POSE + BEAT * THROW.beats;
 export interface Figure { px: Uint8Array; colours: Uint8Array; left: number; right: number; top: number; bottom: number }
 /** One frame of a Pokemon seen from the map's height, trimmed to its edges. */
 export interface Swimmer { px: Uint32Array; wide: number; tall: number }
@@ -76,11 +78,14 @@ export class Black {
     return this.image(slot, (gait === 'swim' ? SWIM + facing : (gait === 'run' ? RUN : gait === 'bike' ? BIKE : 0) + facing * 3 + step) * FRAME, 32);
   }
 
-  pose(slot: Slot, back: boolean): ImageData | null { return this.image(slot, FRAMES * FRAME + (back ? POSE : 0), 80); }
+  pose(slot: Slot): ImageData | null { return this.image(slot, FRAMES * FRAME, 80); }
 
-  private image(slot: Slot, offset: number, side: number): ImageData | null {
+  /** The hero from behind: beat 0 waits, 1 to 4 throw the ball. */
+  thrower(slot: Slot, beat: number): ImageData | null { return this.image(slot, FRAMES * FRAME + POSE + beat * BEAT, THROW.wide, THROW.tall); }
+
+  private image(slot: Slot, offset: number, wide: number, tall = wide): ImageData | null {
     if (!this.data) return null;
     const at = SPECIES * MON + (slot === 'girl' ? HERO : 0) + offset;
-    return new ImageData(new Uint8ClampedArray(this.data.slice(at, at + side * side * 4)), side, side);
+    return new ImageData(new Uint8ClampedArray(this.data.slice(at, at + wide * tall * 4)), wide, tall);
   }
 }

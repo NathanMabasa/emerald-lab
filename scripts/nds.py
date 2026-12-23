@@ -143,6 +143,41 @@ def paste(sheet, sw, px, w, h, x0, y0):
             if px[i + 3] and x0 + x < sw and ((y0 + y) * sw + x0 + x + 1) * 4 <= len(sheet):
                 sheet[((y0 + y) * sw + x0 + x) * 4:((y0 + y) * sw + x0 + x + 1) * 4] = px[i:i + 4]
 
+SIZES = [[(8, 8), (16, 16), (32, 32), (64, 64)], [(16, 8), (32, 8), (32, 16), (64, 32)], [(8, 16), (8, 32), (16, 32), (32, 64)]]
+
+def poses(ncgr, ncer, nanr, nmcr, nclr, wide, tall, left):
+    """Battle poses built from loose parts, each as RGBA bytes. left is how far the picture reaches to the left of the middle."""
+    sheet, colours, cells, anims, sets = tiles(unpack(ncgr))[4], palette(unpack(nclr)), unpack(ncer), unpack(nanr), unpack(nmcr)
+    count, kind, at = struct.unpack_from('<HHI', cells, 24)
+    each = 16 if kind & 1 else 8
+    def first(anim):
+        frames, values = struct.unpack_from('<2I', anims, 24 + 8)
+        start = struct.unpack_from('<I', anims, 24 + struct.unpack_from('<I', anims, 24 + 4)[0] + anim * 16 + 12)[0]
+        return struct.unpack_from('<H', anims, 24 + values + struct.unpack_from('<I', anims, 24 + frames + start)[0])[0]
+    out = []
+    n, _, table, parts = struct.unpack_from('<HHII', sets, 24)
+    for i in range(n):
+        px = bytearray(wide * tall * 4)
+        used, _, begin = struct.unpack_from('<HHI', sets, 24 + table + i * 8)
+        # The first part listed is the one in front.
+        for k in reversed(range(used)):
+            anim, dx, dy, _ = struct.unpack_from('<HhhH', sets, 24 + parts + begin + k * 8)
+            cell = first(anim)
+            objects, _, start = struct.unpack_from('<HHI', cells, 24 + at + cell * each)
+            for q in reversed(range(objects)):
+                a, b, c = struct.unpack_from('<3H', cells, 24 + at + count * each + start + q * 6)
+                (w, h), tile = SIZES[a >> 14][b >> 14], c & 1023
+                x0, y0 = (b & 511) - (512 if b & 256 else 0), (a & 255) - (256 if a & 128 else 0)
+                if a & 0x300 == 0x300:
+                    x0, y0 = x0 + w // 2, y0 + h // 2
+                for y in range(h):
+                    for x in range(w):
+                        v, X, Y = sheet[(tile // 32 * 8 + y) * 256 + tile % 32 * 8 + x], left + dx + x0 + x, 128 + dy + y0 + y
+                        if v and 0 <= X < wide and 0 <= Y < tall:
+                            px[(Y * wide + X) * 4:(Y * wide + X + 1) * 4] = bytes((*colours[v], 255))
+        out.append(bytes(px))
+    return out
+
 # Battle pictures are stored as the hardware sprites that make them up: x, y, width, height.
 PIECES = {
     12: [(0, 0, 64, 64), (64, 0, 32, 64), (0, 64, 64, 32), (64, 64, 32, 32)],

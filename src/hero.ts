@@ -138,7 +138,7 @@ export function preview(canvas: HTMLCanvasElement, look: Look, tick: number, dre
   const g = canvas.getContext('2d', { willReadFrequently: true });
   if (!g) return;
   g.clearRect(0, 0, canvas.width, canvas.height);
-  const pose = look.art === 'black' ? black.pose(look.slot, false) : null;
+  const pose = look.art === 'black' ? black.pose(look.slot) : null;
   if (!pose) { if (dressed) previewGame(g, dressed, look, tick); return; }
   g.putImageData(pose, -8, 0);
   const step = [0, 1, 0, 2][tick % 4] ?? 0;
