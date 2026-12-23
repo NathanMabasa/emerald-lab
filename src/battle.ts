@@ -50,9 +50,9 @@ export class Battle {
   }
 
   /** How far the game has faded the scene: below 1 is towards black, above 1 towards white. */
-  fade({ u16, palette, wram }: BattleMemory): number {
+  fade({ u16, palette, wram }: BattleMemory, from = 32, to = 80): number {
     let shown = 0, full = 0;
-    for (let i = 32; i < 80; i++) {
+    for (let i = from; i < to; i++) {
       const a = u16[(palette >> 1) + i] ?? 0, b = u16[((wram + UNFADED_COLOURS) >> 1) + i] ?? 0;
       shown += (a & 31) + ((a >> 5) & 31) + ((a >> 10) & 31);
       full += (b & 31) + ((b >> 5) & 31) + ((b >> 10) & 31);

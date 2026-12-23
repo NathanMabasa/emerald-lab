@@ -4,6 +4,7 @@ import type { Black, Gait, Way } from './black';
 import { type Look, type Slot, heroPalettes } from './hero';
 import { Battle } from './battle';
 import { NEEDS, type Surfer, type Water, findSurfer, waterFor } from './surf';
+import { Pack } from './pack';
 import { Roster } from './roster';
 import { type Actor, type MapView, World } from './world';
 
@@ -12,10 +13,10 @@ const W = 240, H = 160, ABOVE = 32, GROUND_H = 224, SCALE = 4, ZOOM = 5;
 const SIZES = [[[8, 8], [16, 16], [32, 32], [64, 64]], [[16, 8], [32, 8], [32, 16], [64, 32]], [[8, 16], [8, 32], [16, 32], [32, 64]]] as const;
 const CB2_ADDRESS = 0x22c4, FRAME_COUNTER = 0x22e0;
 // Value the US release holds at that address while the player is on the map.
-const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, MEETING_BIRCH = 0x0802f6b1;
-const SETTING_UP = new Set([0x08036761, 0x08036fad, 0x08137201, 0x081b01e1, 0x081b7f35, 0x080a92f9, 0x080a933d, 0x08059d41]), MAP_CODE = 0x08085dc0, MAP_CODE_END = 0x08086300;
+const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, BAG = 0x081aad5d, MEETING_BIRCH = 0x0802f6b1;
+const SETTING_UP = new Set([0x08036761, 0x08036fad, 0x08137201, 0x081b01e1, 0x081b7f35, 0x080a92f9, 0x080a933d, 0x08059d41, 0x08059d51, 0x081aab9d, 0x081aad8d]), MAP_CODE = 0x08085dc0, MAP_CODE_END = 0x08086300;
 
-const SAVE_POINTER = 0x5d8c, MAP_LAYOUT = 0x5dc0, MAP_TYPE = 0x3732f, MAP_BORDER = 7;
+const SAVE_POINTER = 0x5d8c, SETTINGS_POINTER = 0x5d90, MAP_LAYOUT = 0x5dc0, MAP_TYPE = 0x3732f, MAP_BORDER = 7;
 const OUTDOORS = new Set([1, 2, 3, 6]); // town, city, route, ocean route
 const ROOM = 8, UNDERGROUND = 4, UNDERWATER = 5, MAP_HEADER = 0x37318, SETTLE_FRAMES = 12;
 const HERO_X = 112, HERO_Y = 72;
@@ -43,6 +44,7 @@ export class DepthView {
   private readonly world = new World();
   private readonly battle: Battle;
   private readonly roster: Roster;
+  private readonly pack = new Pack();
   private readonly ambience = new Ambience();
   private shownAt = 0;
   private drawnAt = -Infinity;
@@ -241,6 +243,7 @@ export class DepthView {
     if (empty || (dispcnt & 7) !== 0) return false;
     if (this.callback === IN_BATTLE && this.solid3d) return this.drawBattle(ctx);
     if (this.callback === PARTY_MENU) return this.roster.draw(ctx, { u8: this.u8, wram: this.hw.wram, rom: this.hw.rom }, (bg, x, y) => this.pixel(bg, x, y), this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), performance.now());
+    if (this.callback === BAG) return this.drawBag(ctx);
     if (this.callback === MEETING_BIRCH) return this.battle.introduce(ctx, { u8: this.u8, u16: this.u16, ...this.hw }, this.colours(), (bg, x, y) => this.pixel(bg, x, y), performance.now());
     if (this.callback !== ON_MAP && this.callback !== BATTLE_STARTING) return false;
     const colours = this.colours();
@@ -317,6 +320,12 @@ export class DepthView {
     let used = 0;
     for (let k = 0; k < 512; k++) if (this.u16[at + k]) used++;
     return used >= FEW_COLOURS;
+  }
+
+  private drawBag(ctx: CanvasRenderingContext2D): boolean {
+    const hw = this.hw as Hardware, base = (pointer: number) => hw.wram + (this.u32[(hw.iwram + pointer) >> 2] ?? 0) - 0x02000000;
+    const memory = { u8: this.u8, u16: this.u16, wram: hw.wram, rom: hw.rom, save: base(SAVE_POINTER), settings: base(SETTINGS_POINTER) };
+    return this.pack.draw(ctx, memory, (bg, x, y) => this.pixel(bg, x, y), this.battle.fade({ u8: this.u8, u16: this.u16, ...hw }, 0, 256), performance.now());
   }
 
   /** The map stays loaded during a battle, so it can be drawn again behind the fighters. */

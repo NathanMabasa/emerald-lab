@@ -1,11 +1,18 @@
 /** Reads the hero's team out of the running game. */
 const COUNT = 0x244e9, PARTY = 0x244ec, MEMBER = 100, NATIONAL_NUMBER = 0x31dc82, LAST_SPECIES = 411, EGG = 4;
 const SPECIES = 0x3203cc, SPECIES_SIZE = 28, TYPES = 6, GENDER = 16, ALWAYS_MALE = 0, ALWAYS_FEMALE = 254, NO_GENDER = 255;
-const MOVES = 0x31c898, MOVE_SIZE = 12, MOVE_NAMES = 0x31977c, MOVE_NAME = 13, ITEMS = 0x5839a0, ITEM_SIZE = 44, LAST_ITEM = 376;
+export const MOVES = 0x31c898, MOVE_SIZE = 12, MOVE_NAMES = 0x31977c, MOVE_NAME = 13, ITEMS = 0x5839a0, ITEM_SIZE = 44, LAST_ITEM = 376;
 // Each Pokemon's data is four shuffled blocks. Its own number, modulo 24, gives the place of the species block and the moves block.
 const SPECIES_BLOCK = [0, 0, 0, 0, 0, 0, 1, 1, 2, 3, 2, 3, 1, 1, 2, 3, 2, 3, 1, 1, 2, 3, 2, 3];
 const MOVES_BLOCK = [1, 1, 2, 3, 2, 3, 0, 0, 0, 0, 0, 0, 2, 3, 1, 1, 3, 2, 2, 3, 1, 1, 3, 2];
 const letter = (c: number): string => (c >= 0xbb && c <= 0xd4 ? String.fromCharCode(65 + c - 0xbb) : c >= 0xd5 && c <= 0xee ? String.fromCharCode(97 + c - 0xd5) : c >= 0xa1 && c <= 0xaa ? String(c - 0xa1) : ({ 0: ' ', 0x1b: 'é', 0xab: '!', 0xac: '?', 0xad: '.', 0xae: '-', 0xb4: "'", 0xb5: '♂', 0xb6: '♀' })[c] ?? '');
+
+/** Text as the game stores it, ending at the first 0xff. */
+export function words(u8: Uint8Array, at: number, limit: number): string {
+  let out = '';
+  for (let i = 0; i < limit && u8[at + i] !== 0xff; i++) out += letter(u8[at + i] ?? 0);
+  return out;
+}
 
 export interface Move { id: number; name: string; type: number; pp: number }
 export type Status = 'SLP' | 'PSN' | 'BRN' | 'FRZ' | 'PAR' | 'FNT' | null;
@@ -16,7 +23,7 @@ export interface Member {
 
 export function readParty(u8: Uint8Array, wram: number, rom: number): Member[] {
   const view = new DataView(u8.buffer), team: Member[] = [];
-  const text = (at: number, limit: number) => { let out = ''; for (let i = 0; i < limit && u8[at + i] !== 0xff; i++) out += letter(u8[at + i] ?? 0); return out; };
+  const text = (at: number, limit: number) => words(u8, at, limit);
   for (let n = 0; n < Math.min(6, u8[wram + COUNT] ?? 0); n++) {
     const at = wram + PARTY + n * MEMBER, id = view.getUint32(at, true), owner = view.getUint32(at + 4, true);
     const word = (block: number, i: number) => (view.getUint32(at + 32 + block * 12 + i * 4, true) ^ id ^ owner) >>> 0;
