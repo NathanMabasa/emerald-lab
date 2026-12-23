@@ -24,6 +24,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 #screen { width: min(100cqw, 150cqh) !important; height: auto !important; aspect-ratio: 3 / 2; image-rendering: pixelated; background: #000; }
 #view { position: absolute; width: min(100cqw, 150cqh); aspect-ratio: 3 / 2; pointer-events: none; }
 #view[hidden] { display: none; }
+#stage[data-finding='true'] #screen { visibility: hidden; }
 #stage[data-filter='soft'] #screen { image-rendering: auto; }
 #stage[data-filter='lcd']::after {
   content: ''; position: absolute; width: min(100cqw, 150cqh); aspect-ratio: 3 / 2; pointer-events: none;

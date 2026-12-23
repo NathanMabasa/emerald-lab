@@ -5,6 +5,7 @@ import { Black } from './black';
 import { DepthView } from './depth';
 import { type Art, type Look, type Part, PRESETS, dress, loadLook, preview, saveLook, supportsHero } from './hero';
 import { identify, readRom } from './rom';
+import { claimTab, lastGame, shelve } from './shelf';
 import { keep, keepFile, recall, restore } from './vault';
 
 const $ = <T extends HTMLElement>(id: string): T => {
@@ -35,6 +36,8 @@ let gba: mGBAEmulator | null = null;
 let running = false;
 let paused = false;
 let syncTimer = 0;
+let startedAt = 0;
+let mine = false;
 let restart: (() => Promise<void>) | null = null;
 const look: Look = loadLook();
 const view = $<HTMLCanvasElement>('view');
@@ -114,8 +117,18 @@ function pollPad(): void {
 async function open(file: File): Promise<void> {
   say('Reading…');
   const rom = await readRom(file);
+  mine = mine || await claimTab();
   restart = () => start(rom, false);
   await start(rom, true);
+  await shelve(file).catch(() => say('Playing, but this browser could not remember the game for next time'));
+}
+
+async function carryOn(): Promise<void> {
+  const file = await lastGame();
+  if (!file || running) return;
+  mine = await claimTab();
+  if (mine) await open(file);
+  else say('The game is already open in another tab.');
 }
 
 async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<void> {
@@ -139,6 +152,7 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<voi
   const sharedSave = info.code === 'BPEE' && !info.label.endsWith('unmodified') ? `${savePath}/emerald-modded.sav` : undefined;
   if (!m.loadGame(`${gamePath}/${name}`, sharedSave)) throw new Error('The emulator could not start that game.');
   running = true;
+  startedAt = performance.now();
   paused = false;
   camera.reset();
   setTimeout(() => camera.reset(), 1500);
@@ -274,6 +288,8 @@ $<HTMLSelectElement>('time').addEventListener('change', (e) => {
 });
 function drawView(): void {
   view.hidden = !(running && camera.draw());
+  // The original picture sits underneath, so keep it covered until the 3D view has found the game.
+  $('stage').dataset.finding = String(running && camera.searching && performance.now() - startedAt < 8000);
   const choice = running && source ? camera.choosing() : null;
   if (choice && (choice !== look.slot || $('hero').hidden)) {
     look.slot = choice;
@@ -283,4 +299,5 @@ function drawView(): void {
   requestAnimationFrame(drawView);
 }
 drawView();
+carryOn().catch(report);
 if (import.meta.env.DEV) Object.assign(window, { lab: { camera } });
