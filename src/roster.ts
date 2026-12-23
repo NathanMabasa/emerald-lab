@@ -1,27 +1,22 @@
 import type { Black, Figure } from './black';
 import { Font } from './font';
 import { type Member, readParty } from './party';
+import { type BackgroundPixel, H, INK, FAINT, TALL, TYPE_COLOURS, TYPE_NAMES, W, WIDE, Windows, edge, slab, stage } from './windows';
 
 /** Draws the party screen over the game's own, which keeps running underneath and still owns the cursor and every choice. */
 export interface MenuMemory { u8: Uint8Array; wram: number; rom: number }
-type BackgroundPixel = (bg: number, x: number, y: number) => number;
 type G = CanvasRenderingContext2D;
 
-const W = 240, H = 160, SCALE = 4, WIDE = W * SCALE, TALL = H * SCALE;
 const MENU = 0x3cec8, LAYOUT = MENU + 8, CURSOR = MENU + 9, CARRIED = MENU + 10, ACTION = MENU + 11, SWITCHING = 8, TWO_PLAYERS = 2, CONFIRM = 6, CANCEL = 7;
 // Colour numbers the game uses inside a party box: its lettering, and the first one only the health bar needs.
 const LETTERING = 3, BAR_COLOURS = 9;
-// Messages start at the left edge; lists with an arrow open on the right.
-const LAST_MESSAGE_COLUMN = 8;
-const INK = '#f2f6fa', FAINT = '#9fb0c6', FLOOR = 512, SPLIT = 404, ROW = 78, STEP = 83;
-const TYPE_NAMES = ['NORMAL', 'FIGHTING', 'FLYING', 'POISON', 'GROUND', 'ROCK', 'BUG', 'GHOST', 'STEEL', '???', 'FIRE', 'WATER', 'GRASS', 'ELECTRIC', 'PSYCHIC', 'ICE', 'DRAGON', 'DARK'];
-const TYPE_COLOURS = ['#8d8f7c', '#b5432f', '#7a8fd6', '#94499b', '#b8904a', '#a08a4c', '#8a9a24', '#64549a', '#7f8ea3', '#5f8a80', '#dd6a2c', '#3f82dc', '#4c9f45', '#c99a16', '#d9527f', '#4aa9b8', '#5a55cf', '#5b4a42'];
+const FLOOR = 512, SPLIT = 404, ROW = 78, STEP = 83;
 const STATUS_COLOURS = { SLP: '#7b8494', PSN: '#a04bb0', BRN: '#d8542f', FRZ: '#3f9ec4', PAR: '#c29a14', FNT: '#b3303d' };
 
 export class Roster {
   private readonly font = new Font();
   private readonly pictures = new Map<string, HTMLCanvasElement>();
-  private readonly words = Object.assign(document.createElement('canvas'), { width: W, height: H });
+  private readonly windows = new Windows();
   private readonly health = new Map<string, number>();
   private readonly slide = [0, 0, 0, 0, 0, 0];
   private shown = 0;
@@ -41,37 +36,16 @@ export class Roster {
     const star = team[Math.min(this.shown, team.length - 1)] as Member;
     g.save();
     g.textBaseline = 'alphabetic';
-    this.backdrop(g, star, now);
+    stage(g, star.egg ? '#7d7a68' : TYPE_COLOURS[star.types[0] ?? 0] ?? INK, SPLIT, FLOOR, now);
     this.showcase(g, m, star, now);
     team.forEach((member, n) => this.row(g, m, member, n, { chosen: n === cursor, carried: n === carried, double: layout === 1 }, pixel, passed, now));
     const choices = this.choices(pixel);
     if (choices !== 'none') this.button(g, m, 'CANCEL', choices === 'both' ? 582 : 560, cursor === CANCEL);
     if (choices === 'both') this.button(g, m, 'CONFIRM', 534, cursor === CONFIRM);
-    this.messages(g, pixel);
+    this.windows.draw(g, pixel, 2, 14);
     if (fade < 0.97) { g.fillStyle = `rgba(0, 0, 0, ${1 - fade})`; g.fillRect(0, 0, WIDE, TALL); }
     g.restore();
     return true;
-  }
-
-  private backdrop(g: G, star: Member, now: number): void {
-    g.fillStyle = '#141b2b';
-    g.fillRect(0, 0, WIDE, TALL);
-    g.save();
-    g.beginPath();
-    g.moveTo(0, 0); g.lineTo(SPLIT + 34, 0); g.lineTo(SPLIT - 34, FLOOR); g.lineTo(0, FLOOR);
-    g.clip();
-    g.fillStyle = star.egg ? '#7d7a68' : TYPE_COLOURS[star.types[0] ?? 0] ?? INK;
-    g.fillRect(0, 0, SPLIT + 40, FLOOR);
-    g.fillStyle = 'rgba(255, 255, 255, 0.07)';
-    const drift = (now / 60) % 96;
-    for (let x = -FLOOR - 96 + drift; x < SPLIT + 40; x += 96) { g.beginPath(); g.moveTo(x, FLOOR); g.lineTo(x + 130, 0); g.lineTo(x + 170, 0); g.lineTo(x + 40, FLOOR); g.fill(); }
-    const depth = g.createLinearGradient(0, 180, 0, FLOOR);
-    depth.addColorStop(0, 'rgba(13, 18, 31, 0)');
-    depth.addColorStop(0.45, 'rgba(13, 18, 31, 0.72)');
-    depth.addColorStop(1, 'rgba(13, 18, 31, 0.86)');
-    g.fillStyle = depth;
-    g.fillRect(0, 0, SPLIT + 40, FLOOR);
-    g.restore();
   }
 
   private showcase(g: G, m: MenuMemory, star: Member, now: number): void {
@@ -113,9 +87,9 @@ export class Roster {
     const out = (this.slide[n] = (this.slide[n] ?? 0) + ((chosen ? 1 : 0) - (this.slide[n] ?? 0)) * Math.min(1, passed / 70));
     const x = 452 - out * 18 - n * 5, y = 10 + n * STEP, right = 944, dead = member.status === 'FNT', beat = dead ? 0 : Math.floor(now / (chosen ? 180 : 420)) % 2;
     g.fillStyle = chosen ? '#f2f6fa' : dead ? '#3a2430' : '#25304a';
-    this.slab(g, x, y, right - x, ROW);
+    slab(g, x, y, right - x, ROW);
     g.fillStyle = carried ? '#ffb545' : chosen ? '#4aa8ff' : dead ? '#b3303d' : TYPE_COLOURS[member.types[0] ?? 0] ?? FAINT;
-    this.slab(g, x, y, 10, ROW);
+    edge(g, x, y, 8, ROW);
     if (carried) { g.strokeStyle = '#ffb545'; g.lineWidth = 4; g.strokeRect(x + 12, y + 2, right - x - 14, ROW - 4); }
     const ink = chosen ? '#172036' : INK, quiet = chosen ? '#5a6883' : FAINT, under = chosen ? 'rgba(23, 32, 54, 0.18)' : undefined;
     if (member.egg) this.egg(g, x + 54, y + 66, 1);
@@ -172,52 +146,10 @@ export class Roster {
 
   private button(g: G, m: MenuMemory, label: string, y: number, chosen: boolean): void {
     g.fillStyle = chosen ? '#f2f6fa' : '#25304a';
-    this.slab(g, 760, y, 184, 40);
+    slab(g, 760, y, 184, 40);
     g.fillStyle = chosen ? '#4aa8ff' : '#5a6883';
-    this.slab(g, 760, y, 10, 40);
+    edge(g, 760, y, 8, 40);
     this.say(g, m, label, 852 - this.font.width(m.u8, m.rom, label), y + 5, 2, chosen ? '#172036' : INK, chosen ? 'rgba(23, 32, 54, 0.18)' : undefined);
-  }
-
-  /** Lifts every window the game has open, keeping its words and giving them our frame. */
-  private messages(g: G, pixel: BackgroundPixel): void {
-    const image = new ImageData(W, H), px = new Uint32Array(image.data.buffer), tiles = new Uint8Array(30 * 20);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const c = pixel(2, x, y), v = c & 15, bank = c >> 4;
-      if (bank < 14 || !v) continue;
-      tiles[(y >> 3) * 30 + (x >> 3)] = bank;
-      if (v === 2) px[y * W + x] = 0xfffaf6f2;
-      else if (v === 3) px[y * W + x] = 0xff5c4636;
-      else if (v !== 1) px[y * W + x] = 0xff7ab8ff;
-    }
-    const taken = new Uint8Array(tiles.length);
-    for (let at = 0; at < tiles.length; at++) {
-      if (!tiles[at] || taken[at]) continue;
-      const left = at % 30, top = Math.floor(at / 30), bank = tiles[at];
-      let right = left, bottom = top;
-      while (right + 1 < 30 && tiles[top * 30 + right + 1] === bank) right++;
-      while (bottom + 1 < 20 && tiles[(bottom + 1) * 30 + left] === bank) bottom++;
-      for (let y = top; y <= bottom; y++) taken.fill(1, y * 30 + left, y * 30 + right + 1);
-      const x = left * 32 - 20, y = top * 32 - 16, w = (right - left + 1) * 32 + 40, h = (bottom - top + 1) * 32 + 32;
-      g.fillStyle = 'rgba(9, 13, 24, 0.55)';
-      g.fillRect(x + 6, y + 6, w, h);
-      g.fillStyle = '#1a2338';
-      g.fillRect(x, y, w, h);
-      g.fillStyle = '#4aa8ff';
-      g.fillRect(x, y, w, 4);
-      if (left > LAST_MESSAGE_COLUMN) this.pointer(g, px, left * 8, top * 8, (right + 1) * 8, (bottom + 1) * 8);
-    }
-    this.words.getContext('2d')?.putImageData(image, 0, 0);
-    g.imageSmoothingEnabled = false;
-    g.drawImage(this.words, 0, 0, WIDE, TALL);
-  }
-
-  /** Lights up the line the game's arrow is pointing at. */
-  private pointer(g: G, px: Uint32Array, left: number, top: number, right: number, bottom: number): void {
-    let first = -1, last = -1;
-    for (let y = top; y < bottom; y++) for (let x = left; x < left + 7; x++) if (px[y * W + x]) { if (first < 0) first = y; last = y; }
-    if (first < 0 || last - first > 14) return;
-    g.fillStyle = 'rgba(74, 168, 255, 0.28)';
-    g.fillRect(left * SCALE - 12, ((first + last + 1) / 2 - 8) * SCALE, (right - left) * SCALE + 24, 16 * SCALE);
   }
 
   private say(g: G, m: MenuMemory, text: string, x: number, y: number, size: number, colour: string, shadow?: string): number { return this.font.write(g, m.u8, m.rom, text, x, y, size, colour, shadow); }
@@ -228,13 +160,6 @@ export class Roster {
     g.fillRect(x, y, wide, 26);
     this.say(g, m, text, x + 9, y - 2, 2, INK);
     return wide;
-  }
-
-  private slab(g: G, x: number, y: number, w: number, h: number): void {
-    const lean = h * 0.13;
-    g.beginPath();
-    g.moveTo(x + lean, y); g.lineTo(x + w, y); g.lineTo(x + w - (w > 20 ? 0 : lean), y + h); g.lineTo(x, y + h);
-    g.fill();
   }
 
   private egg(g: G, x: number, y: number, size: number): void {
