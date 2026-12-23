@@ -12,6 +12,7 @@ const SIZES = [[[8, 8], [16, 16], [32, 32], [64, 64]], [[16, 8], [32, 8], [32, 1
 const CB2_ADDRESS = 0x22c4, FRAME_COUNTER = 0x22e0;
 // Value the US release holds at that address while the player is on the map.
 const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, MEETING_BIRCH = 0x0802f6b1;
+const SETTING_UP = new Set([0x08036761, 0x08036fad, 0x08137201]), MAP_CODE = 0x08085dc0, MAP_CODE_END = 0x08086300;
 
 const SAVE_POINTER = 0x5d8c, MAP_LAYOUT = 0x5dc0, MAP_TYPE = 0x3732f, MAP_BORDER = 7;
 const OUTDOORS = new Set([1, 2, 3, 6]); // town, city, route, ocean route
@@ -24,7 +25,8 @@ const WAYS: (Way | undefined)[] = [undefined, 'down', 'up', 'left', 'right'];
 // The blue shape the game draws under a surfing hero. A party member takes its place.
 const FLOAT_SPRITE = 0x1a, WATERLINE = 52;
 const SURFING = 8, CONTROLS_LOCKED = 0xf2c, SURF_BADGE = 0x1270 + 0x10d, SURF_BADGE_BIT = 8, KEEP_HERO = 2500, NOTICE = 3200;
-const NEARLY_BLACK = 0.35, LEAVING = 2000;
+const SAME_COLOURS = 0.6, FEW_COLOURS = 24;
+const NEARLY_BLACK = 0.35, LEAVING = 2000, LOST = 1200, HOLD = 4000;
 // The game's own "does anyone know Surf?" check. The A button and the party menu both ask it, so the size rule lives here.
 const KNOWS_SURF = 0x8be00, ASKS = 0x2008b530, ANSWERS_NO = 0x47702000;
 const STEPS: Record<Way, readonly [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
@@ -40,12 +42,14 @@ export class DepthView {
   private readonly world = new World();
   private readonly battle: Battle;
   private readonly ambience = new Ambience();
-  private blank = 0;
+  private shownAt = 0;
+  private drawnAt = -Infinity;
   private unsettled = 0;
   private candidates: { hw: Hardware; frame: number }[] = [];
   readonly sky = new Sky();
   private travelled = { x: 0, y: 0, sx: 0, sy: 0 };
   private moved = { x: 0, y: 0, at: 0 };
+  private matchedAt = 0;
   private water: Water = 'calm';
   private notice = { text: '', at: -Infinity };
   private raft = { tile: -1, way: 'down' as Way, at: -Infinity };
@@ -76,7 +80,10 @@ export class DepthView {
     this.u32 = new Uint32Array(memory.buffer);
   }
 
-  reset(): void { this.hw = null; this.candidates = []; this.anchor = null; this.nextSearch = 0; }
+  /** True while the 3D view is wanted but the running game has not been found yet. */
+  get searching(): boolean { return this.on && !this.hw; }
+
+  reset(): void { this.hw = null; this.world.forget(); this.candidates = []; this.anchor = null; this.nextSearch = 0; }
 
   /** Which hero the game is offering, while Professor Birch asks if you are a boy or a girl. */
   choosing(): Slot | null {
@@ -172,36 +179,63 @@ export class DepthView {
       if (rom < 0x10000 || rom & 3 || !this.isRom(rom)) continue;
       const iwram = u32[i - 1] ?? 0, wram = u32[i - 2] ?? 0;
       if (iwram < 0x10000 || wram < 0x10000 || iwram & 3 || wram & 3 || iwram >= this.u8.length || wram >= this.u8.length) continue;
-      const video = this.locateVideo(i);
+      const video = this.locateVideo(i, wram);
       if (video) found.push({ rom, io: (i + 1) * 4, iwram, wram, ...video });
     }
     return found;
   }
 
-  private locateVideo(from: number): { palette: number; vram: number; oam: number } | null {
+  /** Finds the colour table by comparing it with the game's own copy. Other memory can have the same shape, above all before the title screen has loaded. */
+  private locateVideo(from: number, wram: number): { palette: number; vram: number; oam: number } | null {
     const { u16, u32 } = this;
+    let best: { palette: number; vram: number; oam: number } | null = null, closest = SAME_COLOURS;
     for (let i = Math.max(0x100, from - 0x4000); i < from + 0x4000; i++) {
       const vram = u32[i] ?? 0;
       if (vram < 0x10000 || vram & 3 || vram + 0x18000 > this.u8.length) continue;
-      let colours = 0, valid = true;
-      for (let k = i * 2 - 512; k < i * 2 && valid; k++) { valid = (u16[k] ?? 0) < 0x8000; if (u16[k]) colours++; }
-      if (!valid || colours < 120) continue;
       let shapes = 0;
-      for (let k = 0; k < 128; k++) if (((u16[(i + 1) * 2 + k * 4] ?? 0) >> 14) < 3) shapes++;
-      if (shapes === 128) return { palette: i * 4 - 0x400, vram, oam: (i + 1) * 4 };
+      while (shapes < 128 && ((u16[(i + 1) * 2 + shapes * 4] ?? 0) >> 14) < 3) shapes++;
+      if (shapes < 128) continue;
+      const palette = i * 4 - 0x400, match = this.sameColours(palette, wram);
+      if (match >= closest) { closest = match; best = { palette, vram, oam: (i + 1) * 4 }; }
     }
-    return null;
+    return best;
+  }
+
+  /** How much of a colour table agrees with the game's copy, from 0 to 1. Zero when the game has too few colours loaded to tell. */
+  private sameColours(palette: number, wram: number): number {
+    let used = 0, same = 0;
+    for (let k = 0; k < 512; k++) {
+      const c = this.u16[((wram + FADED) >> 1) + k] ?? 0;
+      if (!c) continue;
+      used++;
+      if (this.u16[(palette >> 1) + k] === c) same++;
+    }
+    return used < FEW_COLOURS ? 0 : same / used;
   }
 
   /** Returns true when the depth view was drawn; menus and battles keep the normal picture. */
   draw(): boolean {
-    if (!this.connect() || !this.hw) return false;
+    const now = performance.now();
+    if (!this.connect(now)) return this.on && now - this.drawnAt < HOLD;
+    const drawn = this.paint();
+    if (drawn) this.drawnAt = now;
+    return drawn;
+  }
+
+  private paint(): boolean {
+    if (!this.hw) return false;
     if (!this.on) { if (this.callback === ON_MAP) this.weather(performance.now()); return false; }
     const io = this.hw.io >> 1, dispcnt = this.u16[io] ?? 0;
-    if (!(dispcnt & 0xf00)) return false;
-    if ((dispcnt & 7) !== 0 || dispcnt & 0x80) return false;
     const ctx = this.out.getContext('2d');
     if (!ctx) return false;
+    const { callback } = this, empty = !(dispcnt & 0xf00) || (dispcnt & 0x80) !== 0;
+    const playing = callback === ON_MAP || callback === BATTLE_STARTING, loading = SETTING_UP.has(callback) || (!playing && callback >= MAP_CODE && callback < MAP_CODE_END);
+    if (loading || (empty && (playing || callback === IN_BATTLE))) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, this.out.width, this.out.height);
+      return true;
+    }
+    if (empty || (dispcnt & 7) !== 0) return false;
     if (this.callback === IN_BATTLE && this.solid3d) return this.drawBattle(ctx);
     if (this.callback === MEETING_BIRCH) return this.battle.introduce(ctx, { u8: this.u8, u16: this.u16, ...this.hw }, this.colours(), (bg, x, y) => this.pixel(bg, x, y), performance.now());
     if (this.callback !== ON_MAP && this.callback !== BATTLE_STARTING) return false;
@@ -248,7 +282,7 @@ export class DepthView {
     return true;
   }
 
-  private connect(): boolean {
+  private connect(now: number): boolean {
     if (!this.u8.length) return false;
     if (!this.hw) {
       // A restarted game leaves a dead copy of itself in memory. Only the live one keeps counting frames.
@@ -260,13 +294,25 @@ export class DepthView {
         return false;
       }
       this.hw = live.hw;
+      this.shownAt = this.matchedAt = now;
     }
     const io = this.hw.io >> 1, dispcnt = this.u16[io] ?? 0;
     if (this.u32[(this.hw.io >> 2) - 1] !== this.hw.rom || this.u32[(this.hw.oam >> 2) - 1] !== this.hw.vram) { this.reset(); return false; }
     // Restarting the game moves its memory; an empty display that stays empty means we are reading the old copy.
-    this.blank = dispcnt & 0xf00 ? 0 : this.blank + 1;
-    if (this.blank > 30) { this.reset(); this.blank = 0; return false; }
+    if (dispcnt & 0xf00) this.shownAt = now;
+    if (now - this.shownAt > LOST) { this.reset(); return false; }
+    // A battle's opening flash writes colours of its own, so only settled scenes can show that we are reading the wrong table.
+    const settled = this.callback === ON_MAP || this.callback === MEETING_BIRCH;
+    if (!settled || this.sameColours(this.hw.palette, this.hw.wram) >= SAME_COLOURS || !this.coloursLoaded()) this.matchedAt = now;
+    if (now - this.matchedAt > LOST) { this.reset(); return false; }
     return true;
+  }
+
+  private coloursLoaded(): boolean {
+    const at = ((this.hw as Hardware).wram + FADED) >> 1;
+    let used = 0;
+    for (let k = 0; k < 512; k++) if (this.u16[at + k]) used++;
+    return used >= FEW_COLOURS;
   }
 
   /** The map stays loaded during a battle, so it can be drawn again behind the fighters. */
