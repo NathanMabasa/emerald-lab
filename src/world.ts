@@ -22,9 +22,9 @@ const DISTANCE = 420, SCALE = 4.4;
 const STAND = 1.5;
 
 type Kind = 0 | 1 | 2 | 3 | 4 | 5 | 6; // flat, foliage, small object, building, room wall, furniture, empty space outside a room
-const OBJECT = 2, BUILDING = 3, ROOM_WALL = 4, FURNITURE = 5, VOID = 6, TALLEST_WALL = 3, TOP = 1, SIDE = 2, EVERYWHERE = 24, RARE = 4, HOT_SPRING = 0x28;
+const OBJECT = 2, BUILDING = 3, ROOM_WALL = 4, FURNITURE = 5, VOID = 6, TALLEST_WALL = 3, TOP = 1, SIDE = 2, EVERYWHERE = 24, RARE = 4, HOT_SPRING = 0x28, ESCALATORS = new Set([0x6a, 0x6b]), DARK_CORNER = 24, SLANT = 6;
 const ROOM_LIGHT = { sx: 2, sy: 3, shadow: 0.24 };
-interface Plan { key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; lifted: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; beneath: Uint16Array; leafy: (id: number) => boolean }
+interface Plan { key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; cornered: boolean; lifted: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; beneath: Uint16Array; leafy: (id: number) => boolean }
 interface Item { foot: number; draw: (g: CanvasRenderingContext2D) => void; shade?: (g: CanvasRenderingContext2D) => void }
 
 interface Artwork { ground: HTMLCanvasElement; solid: HTMLCanvasElement; props: HTMLCanvasElement; dark: HTMLCanvasElement }
@@ -286,7 +286,7 @@ export class World {
       // Lamp heads and tall signs overhang the square behind them.
       if (!solid[i] && kind[i] === 0 && kind[i + w] === OBJECT && solid[i + w] && !this.meadow.isFlower(id) && this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0) kind[i] = OBJECT;
     }
-    return { key, kind, floor, leafy, wall: 0, lifted: new Uint8Array(w * h), afloat, sea, lawn, front: this.fronts(kind, w, h), beneath: new Uint16Array(w * h) };
+    return { key, kind, floor, leafy, wall: 0, cornered: false, lifted: new Uint8Array(w * h), afloat, sea, lawn, front: this.fronts(kind, w, h), beneath: new Uint16Array(w * h) };
   }
 
   /** The row where each building column meets its front wall. A doorway that sticks out shares the wall beside it, so the building stays in one piece. */
@@ -307,7 +307,7 @@ export class World {
   }
 
   /** In a room, the blocked squares along the top are the back wall and the other blocked squares are furniture. */
-  private surveyRoom(map: MapView): { kind: Uint8Array; floor: number; wall: number; lifted: Uint8Array } {
+  private surveyRoom(map: MapView): { kind: Uint8Array; floor: number; wall: number; cornered: boolean; lifted: Uint8Array } {
     const { width: w, height: h } = map, kind = new Uint8Array(w * h), walkable = new Map<number, number>(), empty = new Map<number, boolean>();
     const scratch = new Uint32Array(TW * 16);
     const isEmpty = (id: number) => {
@@ -346,13 +346,35 @@ export class World {
     }
     let wall = 0;
     for (const span of spans) {
-      const base = Math.min(...span.map(([i, run]) => Math.floor(i / w) + Math.min(run, TALLEST_WALL)));
+      // A stairway cuts a gap in the wall, so its short column does not count when most of the wall is taller.
+      const taller = span.filter(([, run]) => run > 1), measured = taller.length * 2 > span.length ? taller : span;
+      const base = Math.min(...measured.map(([i, run]) => Math.floor(i / w) + Math.min(run, TALLEST_WALL)));
       for (const [i] of span) {
         for (let k = i; Math.floor(k / w) < base; k += w) kind[k] = ROOM_WALL;
         wall = Math.max(wall, base - Math.floor(i / w));
       }
     }
     const floor = [...walkable].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 1;
+    /** How much of a square is black, and how much more of its outer edge is than its inner one. */
+    const darkness = (i: number, outerLeft: boolean) => {
+      scratch.fill(0);
+      for (const layer of [0, 1] as const) this.square(this.cell(map, i % w, Math.floor(i / w)) & 0x3ff, layer, scratch, 0, 0);
+      const column = (x: number) => Array.from({ length: 16 }, (_, y) => ((scratch[y * TW + x] ?? 0) & 0xf0f0f0 ? 0 : 1)).reduce<number>((a, b) => a + b, 0);
+      const across = Array.from({ length: 16 }, (_, x) => column(x)), first = across[0] ?? 0, last = across[15] ?? 0;
+      return { total: across.reduce((a, b) => a + b, 0), slant: outerLeft ? first - last : last - first };
+    };
+    // Some rooms paint slanted side walls into their corners, with black beyond the slant. Those need no walls of ours.
+    const columns = Array.from({ length: w * h }, (_, i) => i).filter((i) => kind[i] !== VOID).map((i) => i % w), slants = new Set<number>();
+    const west = Math.min(...columns), east = Math.max(...columns);
+    for (let i = 0; i < w * h; i++) {
+      const outer = kind[i - 1] === VOID || kind[i + 1] === VOID;
+      if (!outer || (kind[i] !== ROOM_WALL && kind[i] !== FURNITURE)) continue;
+      const { total, slant } = darkness(i, kind[i - 1] === VOID);
+      if (total <= DARK_CORNER || slant < SLANT) continue;
+      if (kind[i] === ROOM_WALL && kind[i - w] === VOID) slants.add(i % w);
+      if (kind[i] === FURNITURE && kind[i + w] === VOID) kind[i] = 0;
+    }
+    const cornered = slants.has(west) && slants.has(east);
     // The top of a shelf or plant is often painted onto the wall or floor square above it. Give it back to the object it belongs to.
     const lifted = new Uint8Array(w * h), edges = new Map<number, boolean[][]>();
     const edge = (i: number, side: 0 | 1) => {
@@ -380,7 +402,12 @@ export class World {
       const id = this.cell(map, i % w, Math.floor(i / w)) & 0x3ff;
       if ((kind[i] === ROOM_WALL || this.overhead(id)) && this.square(id, 1, scratch, 0, 0) > 0) lifted[i] = TOP;
     }
-    return { kind, floor, wall, lifted };
+    // Only one square of an escalator is solid, so standing it up would tear it apart. People ride it lying flat.
+    for (let i = 0; i < w * h; i++) {
+      if (!ESCALATORS.has(this.behaviour(this.cell(map, i % w, Math.floor(i / w)) & 0x3ff))) continue;
+      for (const j of [i - w - 1, i - w, i - w + 1, i - 1, i, i + 1, i + w - 1, i + w, i + w + 1]) { if (kind[j] === FURNITURE) kind[j] = 0; if (kind[j] === 0) lifted[j] = 0; }
+    }
+    return { kind, floor, wall, cornered, lifted };
   }
 
   render(g: CanvasRenderingContext2D, memory: Memory, colours: Uint32Array, map: MapView, actors: Actor[], sun: Light, room: boolean, sea: { water: Water; now: number } | null, soft = false): void {
@@ -605,7 +632,7 @@ export class World {
       r = end - 1;
     }
     if (room) {
-      items.push(this.sideWalls(kindAt, originX, originY, plan.wall * 16, upPx));
+      if (!plan.cornered) items.push(this.sideWalls(kindAt, originX, originY, plan.wall * 16, upPx));
       items.push(...this.furniture(art.props, (c, r) => liftedAt(c, r) > 0 || stands(c, r), stands, originX, originY));
     }
     if (soft) items.push(...this.plants(art.solid, map, firstX, firstY, originX, originY, kx, ky));
