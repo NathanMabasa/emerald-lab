@@ -643,7 +643,7 @@ export class World {
   private till(map: MapView, plan: Plan): Uint8Array {
     const full = this.unfaded(), { set } = this.tileset(512);
     if (this.indexed !== set || !plan.settled) { this.indexes.clear(); this.indexed = set; this.turfKey = ''; }
-    this.meadow.prepare(this.numbers, full, set);
+    this.meadow.prepare(this.numbers, full, set - this.m.rom);
     const key = `${plan.key}:${map.heroX}:${map.heroY}`, g = this.turf.getContext('2d');
     if (key === this.turfKey || !g) return this.meadow.ground;
     this.turfKey = plan.settled ? key : '';

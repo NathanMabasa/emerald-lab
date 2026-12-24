@@ -7,7 +7,9 @@ export const FINE = 3;
 const LAWN = 1, PATH = 473, REACH = 7, REPEAT = 4, SMOOTH = 4;
 // Emerald's shared outdoor tile set. Every town and route uses these numbers for the same pictures.
 const TREE_LEFT = new Set([476, 484, 486]), TREE_RIGHT = new Set([477, 485, 487]), CROWN_LEFT = new Set([468, 470]), CROWN_RIGHT = new Set([469, 471]), TIP = [462, 463], CROWN = [468, 469], TRUNK = [484, 485], TUFT = 13;
-const TIPS = new Set([462, 463, 632]), EDGES = [464, 465, 466, 472, 474, 480, 481, 482, 519], FLOWERS = new Set([4]), TUFTS = new Set([13, 454, 455]), LEDGE_ENDS = new Set([110]);
+const TIPS = new Set([462, 463]), EDGES = [464, 465, 466, 472, 474, 480, 481, 482], FLOWERS = new Set([4]), TUFTS = new Set([13, 454, 455]), LEDGE_ENDS = new Set([110]);
+// Numbers from 512 up mean something else in every area: these are grass around Littleroot but open sea on Route 124.
+const LITTLEROOT_SET = 0x3df71c, LITTLEROOT_EDGE = 519, LITTLEROOT_TIP = 632;
 const TIP_ROWS = 5, TREE_HEIGHT = 0.86, SPECK = 40, SAND: Colour = [222, 200, 150], HIDDEN = -1;
 
 const canvas = (width: number, height: number) => Object.assign(document.createElement('canvas'), { width, height });
@@ -61,6 +63,7 @@ export class Meadow {
   tuft: Standing | null = null;
   private signature = 0;
   private base = 0;
+  private littleroot = false;
   private readonly material = new Int8Array(512);
   private readonly plain = new Map<number, boolean>();
   private readonly squares = new Map<string, HTMLCanvasElement>();
@@ -74,6 +77,7 @@ export class Meadow {
     for (let i = 0; i < 208; i++) sum = (Math.imul(sum, 31) + (colours[i] ?? 0)) | 0;
     if (sum === this.signature) return;
     this.signature = sum;
+    this.littleroot = artwork === LITTLEROOT_SET;
     this.squares.clear();
     this.ground.fill(0);
     this.material.fill(HIDDEN);
@@ -85,7 +89,7 @@ export class Meadow {
     this.material[this.base] = 0;
     this.material[most(path)] = 1;
     this.trim.set(this.ground);
-    for (const id of EDGES) for (const c of square(id)) this.trim[c] = 1;
+    for (const id of this.littleroot ? [...EDGES, LITTLEROOT_EDGE] : EDGES) for (const c of square(id)) this.trim[c] = 1;
     this.weave(split(colours[this.base] ?? 0), split(colours[most(path)] ?? 0));
     this.tree = this.stand([[TIP[0] ?? 0, TIP[1] ?? 0], [CROWN[0] ?? 0, CROWN[1] ?? 0], [TRUNK[0] ?? 0, TRUNK[1] ?? 0]], 16 - TIP_ROWS, square, colours, true);
     this.tuft = this.stand([[TUFT]], 0, square, colours, false);
@@ -109,7 +113,7 @@ export class Meadow {
   isPlain(id: number, square: Square): boolean {
     const known = this.plain.get(id);
     if (known !== undefined) return known;
-    const is = TIPS.has(id) || TUFTS.has(id) || square(id).every((c) => this.trim[c] === 1);
+    const is = TIPS.has(id) || (this.littleroot && id === LITTLEROOT_TIP) || TUFTS.has(id) || square(id).every((c) => this.trim[c] === 1);
     this.plain.set(id, is);
     return is;
   }
