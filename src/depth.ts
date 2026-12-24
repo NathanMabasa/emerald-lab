@@ -3,6 +3,7 @@ import { Ambience } from './ambience';
 import type { Black, Gait, Way } from './black';
 import { type Look, type Slot, heroPalettes } from './hero';
 import { Battle } from './battle';
+import { openMirageIsland } from './mirage';
 import { NEEDS, type Surfer, type Water, findSurfer, waterFor } from './surf';
 import { Pack } from './pack';
 import { Roster } from './roster';
@@ -21,7 +22,8 @@ const OUTDOORS = new Set([1, 2, 3, 6]); // town, city, route, ocean route
 const ROOM = 8, UNDERGROUND = 4, UNDERWATER = 5, MAP_HEADER = 0x37318, SETTLE_FRAMES = 12;
 const HERO_X = 112, HERO_Y = 72;
 // Black draws people 26 pixels tall; Emerald draws them 21.
-const HERO_SIZE = 21 / 26;
+// The hero sits on top of a Pokemon while swimming, so at full size the pair would tower over everyone else.
+const HERO_SIZE = 21 / 26, SWIM_SIZE = 0.78;
 const AVATAR = 0x37590, OBJECTS = 0x37350, OBJECT_SIZE = 0x24, SPRITES = 0x20630, SPRITE_SIZE = 0x44;
 const WAYS: (Way | undefined)[] = [undefined, 'down', 'up', 'left', 'right'];
 // The blue shape the game draws under a surfing hero. A party member takes its place.
@@ -30,6 +32,8 @@ const SURFING = 8, CONTROLS_LOCKED = 0xf2c, SURF_BADGE = 0x1270 + 0x10d, SURF_BA
 const SAME_COLOURS = 0.6, FEW_COLOURS = 24;
 const NEARLY_BLACK = 0.35, LEAVING = 2000, LOST = 1200, HOLD = 4000;
 // The game's own "does anyone know Surf?" check. The A button and the party menu both ask it, so the size rule lives here.
+// Without a Surf Pokemon to show, the hero would sit on the game's plain blue shape.
+const STAND_IN: Surfer = { dex: 320, shiny: false, name: 'WAILMER', metres: 2 };
 const KNOWS_SURF = 0x8be00, ASKS = 0x2008b530, ANSWERS_NO = 0x47702000;
 const STEPS: Record<Way, readonly [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 interface Hero { float: number; tile: number; bank: number; way: Way; step: number; gait: Gait }
@@ -125,6 +129,7 @@ export class DepthView {
     const outdoors = OUTDOORS.has(this.u8[(this.hw as Hardware).wram + MAP_TYPE] ?? 0), light = this.sky.update(now, outdoors);
     this.watchWater(waterFor(light));
     this.guardSurf(outdoors);
+    openMirageIsland(this.u16, (this.hw as Hardware).rom);
     return { outdoors, light };
   }
 
@@ -253,12 +258,12 @@ export class DepthView {
     // The game runs on its own thread; if it scrolled while we were reading, read again so layers stay in step.
     if (scroll().join() !== `${sx},${sy}`) { [sx, sy] = scroll(); this.drawGround(colours, dispcnt); }
     const now = performance.now(), { outdoors, light } = this.weather(now);
-    const starting = this.callback === BATTLE_STARTING, lit = this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }) > NEARLY_BLACK;
+    const starting = this.callback === BATTLE_STARTING, brightness = this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), lit = brightness > NEARLY_BLACK;
     if (!starting) this.track(sx, sy);
     const map = this.findMap();
     const { u8, u16, u32, hw } = this, room = u8[hw.wram + MAP_TYPE] === ROOM;
     if (map && (outdoors || room) && this.solid3d) {
-      this.world.render(ctx, { u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, colours, map, this.actors(colours, false), light, room, outdoors && lit ? { water: this.water, now } : null, outdoors);
+      this.world.render(ctx, { u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, colours, map, this.actors(colours, false), light, room, outdoors ? { water: lit ? this.water : 'calm', lit: brightness, now } : null, outdoors);
       this.drawLight(ctx, light);
       if (outdoors && lit) this.world.glow(ctx, light.lamp);
       if (outdoors && lit) this.ambience.draw(ctx, now, this.travelled.x, this.travelled.y, light.lamp, light.calm);
@@ -267,7 +272,7 @@ export class DepthView {
       this.drawNotice(ctx, now);
       return true;
     }
-    const solid = map ? this.findSolid(map) : [];
+    const solid = map && u8[hw.wram + MAP_TYPE] !== UNDERGROUND ? this.findSolid(map) : [];
     this.drawStanding(colours, dispcnt, solid);
     const left = this.out.width / 2 - (W / 2) * ZOOM, top = this.out.height / 2 - (H / 2) * ZOOM;
     const place = (g: CanvasRenderingContext2D, image: HTMLCanvasElement, dx = 0, dy = 0) =>
@@ -283,6 +288,7 @@ export class DepthView {
     ctx.filter = 'none';
     ctx.globalAlpha = 1;
     place(ctx, this.standing);
+    if (map) this.world.falls(ctx, { u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, colours, map, (x, y) => [left + x * ZOOM, top + y * ZOOM, ZOOM], brightness, now);
     this.drawActors(ctx, colours, left, top);
     this.drawLight(ctx, light);
     this.sky.draw(ctx, now, this.travelled.x * ZOOM, this.travelled.y * ZOOM);
@@ -438,7 +444,7 @@ export class DepthView {
   }
 
   private actors(colours: Uint32Array, masked: boolean): Actor[] {
-    const { oam, vram } = this.hw as Hardware, found: Actor[] = [], hero = this.black.ready ? this.heroNow() : null, black = this.look.art === 'black', surfer = hero?.gait === 'swim' ? findSurfer(this.u8, (this.hw as Hardware).wram, (this.hw as Hardware).rom) : null;
+    const { oam, vram } = this.hw as Hardware, found: Actor[] = [], hero = this.black.ready ? this.heroNow() : null, black = this.look.art === 'black', surfer = hero?.gait === 'swim' ? this.ride() : null;
     for (let n = 127; n >= 0; n--) {
       const at = (oam >> 1) + n * 4, a = this.u16[at] ?? 0, b = this.u16[at + 1] ?? 0, c = this.u16[at + 2] ?? 0;
       if ((a & 0x300) === 0x200 || a & 0x2000 || (a & 0xc00) === 0x800) continue;
@@ -451,7 +457,7 @@ export class DepthView {
         const frame = black ? this.black.walker(this.look.slot, hero.gait, hero.way, hero.step) : null;
         if (hero.gait === 'swim' && surfer && w === 32) {
           const image = this.afloat(surfer, hero.way, frame ?? this.fromScreen(c, (b & 0x1000) !== 0));
-          if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 30 - WATERLINE, w: 64, h: 64, shadow: false, size: black ? HERO_SIZE : 1 }); continue; }
+          if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 30 - WATERLINE, w: 64, h: 64, shadow: false, size: SWIM_SIZE * (black ? HERO_SIZE : 1) }); continue; }
         }
         if (frame) {
           const image = new ImageData(64, 64);
@@ -464,8 +470,8 @@ export class DepthView {
       if (surfer && (c & 0x3ff) === hero?.float) { this.raft = { tile: hero.float, way: hero.way, at: performance.now() }; continue; }
       // Hopping ashore, the game leaves its blue shape in the water for a moment. The Pokemon waits there instead.
       if (hero && !surfer && (c & 0x3ff) === this.raft.tile && w === 32 && h === 32 && performance.now() - this.raft.at < LEAVING) {
-        const ride = findSurfer(this.u8, (this.hw as Hardware).wram, (this.hw as Hardware).rom), image = ride && this.afloat(ride, this.raft.way, null);
-        if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 22 - WATERLINE, w: 64, h: 64, shadow: false, size: black ? HERO_SIZE : 1 }); continue; }
+        const image = this.afloat(this.ride(), this.raft.way, null);
+        if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 22 - WATERLINE, w: 64, h: 64, shadow: false, size: SWIM_SIZE * (black ? HERO_SIZE : 1), behind: true }); continue; }
       }
       const image = new ImageData(64, 64), px = new Uint32Array(image.data.buffer), priority = (c >> 10) & 3;
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -517,6 +523,8 @@ export class DepthView {
     }
     return image;
   }
+
+  private ride(): Surfer { return findSurfer(this.u8, (this.hw as Hardware).wram, (this.hw as Hardware).rom) ?? STAND_IN; }
 
   /** The hero riding a Pokemon that swims low in the water. Rougher water throws them about more. */
   private afloat(surfer: Surfer, way: Way, rider: ImageData | null): ImageData | null {
@@ -598,7 +606,7 @@ export class DepthView {
   private findMap(): MapView | null {
     const { io, iwram, wram } = this.hw as Hardware, { u16, u32, u8 } = this;
     const type = u8[wram + MAP_TYPE] ?? 0;
-    if (!OUTDOORS.has(type) && !(type === ROOM && this.solid3d)) { this.anchor = null; return null; }
+    if (!OUTDOORS.has(type) && !((type === ROOM || type === UNDERGROUND) && this.solid3d)) { this.anchor = null; return null; }
     const save = (u32[(iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000, map = (u32[(iwram + MAP_LAYOUT + 8) >> 2] ?? 0) - 0x02000000;
     const width = u32[(iwram + MAP_LAYOUT) >> 2] ?? 0, height = u32[(iwram + MAP_LAYOUT + 4) >> 2] ?? 0;
     if (save < 0 || save > 0x3fffc || save & 3 || map < 0 || map & 1 || width > 512 || height > 512 || map + width * height * 2 > 0x40000) return null;

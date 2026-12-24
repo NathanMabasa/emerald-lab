@@ -1,4 +1,5 @@
 /** Builds a 3D scene from the running game's own map: ground, standing trees and signs, and solid buildings. */
+import { type Place as Spot, drawFall } from './falls';
 import type { Water } from './surf';
 import { Arena, type Place, type Terrain } from './arena';
 import { FINE, Meadow } from './meadow';
@@ -8,7 +9,7 @@ export interface Memory { u8: Uint8Array; u16: Uint16Array; u32: Uint32Array; wr
 /** Map artwork read from the cartridge, for when the game has replaced it in video memory. */
 interface Stored { place: number; tiles: Uint8Array; colours: Uint32Array }
 export interface MapView { data: number; width: number; height: number; heroX: number; heroY: number; left: number; top: number }
-export interface Actor { image: ImageData; x: number; y: number; w: number; h: number; shadow: boolean; size?: number }
+export interface Actor { image: ImageData; x: number; y: number; w: number; h: number; shadow: boolean; size?: number; behind?: boolean }
 
 // Buildings peek in from below before their doors do, so read far enough down to know where each one ends.
 const LEFT = 13, RIGHT = 14, UP = 15, DOWN = 14;
@@ -16,6 +17,7 @@ const COLS = LEFT + RIGHT, ROWS = UP + DOWN, TW = COLS * 16, TH = ROWS * 16;
 const UNDEFINED = 0x3ff, MAP_HEADER = 0x37318, UNFADED_COLOURS = 0x37714, SETTLE_MS = 1500, BORDER = 7, DOORS = new Set([0x60, 0x69]);
 const NEARBY = 26;
 const TALL_GRASS = new Set([0x02, 0x03, 0x24]), WATER = new Set([0x10, 0x11, 0x12, 0x13, 0x14, 0x15]);
+const FALLING = 0x13, FALLS_NEAR = 16, FOAM = 11;
 const WALL = 2, WALL_H = WALL * 16, TALLEST_BUILDING = 8;
 const DISTANCE = 420, SCALE = 4.4;
 // Looking down shortens upright things; this gives them back most of their drawn height.
@@ -410,17 +412,48 @@ export class World {
     return { kind, floor, wall, cornered, lifted };
   }
 
-  render(g: CanvasRenderingContext2D, memory: Memory, colours: Uint32Array, map: MapView, actors: Actor[], sun: Light, room: boolean, sea: { water: Water; now: number } | null, soft = false): void {
+  render(g: CanvasRenderingContext2D, memory: Memory, colours: Uint32Array, map: MapView, actors: Actor[], sun: Light, room: boolean, sea: { water: Water; lit: number; now: number } | null, soft = false): void {
     this.m = memory;
     this.colours = colours;
     this.lens = soft ? STROLLING : WALKING;
     const light = room ? { ...sun, ...ROOM_LIGHT } : sun;
-    this.paint(g, this.build(this.art, map, light, room, soft), actors, light, sea && sea.water !== 'calm' ? () => this.whitecaps(g, map, sea.water, sea.now) : null);
+    this.paint(g, this.build(this.art, map, light, room, soft), actors, light, sea && (() => {
+      if (sea.water !== 'calm') this.whitecaps(g, map, sea.water, sea.now);
+      this.falls(g, memory, colours, map, (x, y) => this.at(x - 120, y - 88, 0), sea.lit, sea.now);
+    }));
   }
 
   isWater(memory: Memory, map: MapView, x: number, y: number): boolean {
     this.m = memory;
     return WATER.has(this.behaviour(this.cell(map, x + BORDER, y + BORDER) & 0x3ff));
+  }
+
+  /** In caves the game paints a flat white band on the pool below a waterfall. */
+  private foamy(id: number): boolean {
+    const px = new Uint32Array(TW * 16);
+    this.square(id, 0, px, 0, 0);
+    this.square(id, 1, px, 0, 0);
+    const level = (c: number) => (c & 255) + ((c >> 8) & 255) + ((c >> 16) & 255);
+    let white = 0, brightest = 1;
+    for (const c of this.colours) brightest = Math.max(brightest, level(c));
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 16; x++) if (level(px[y * TW + x] ?? 0) > brightest * 0.75) white++;
+    return white > 64;
+  }
+
+  /** Every waterfall near the hero. `place` takes the game's own screen pixels. */
+  falls(g: CanvasRenderingContext2D, memory: Memory, colours: Uint32Array, map: MapView, place: Spot, lit: number, now: number): void {
+    this.m = memory;
+    this.colours = colours;
+    const falling = (x: number, y: number) => x >= 0 && y >= 0 && x < map.width && y < map.height && this.behaviour(this.cell(map, x, y) & 0x3ff) === FALLING;
+    for (let r = -FALLS_NEAR; r <= FALLS_NEAR; r++) for (let c = -FALLS_NEAR; c <= FALLS_NEAR; c++) {
+      const x = map.heroX + c + BORDER, y = map.heroY + r + BORDER;
+      if (!falling(x, y) || falling(x - 1, y) || falling(x, y - 1)) continue;
+      let wide = 1, tall = 1;
+      while (falling(x + wide, y)) wide++;
+      while (falling(x, y + tall)) tall++;
+      const left = map.left + c * 16, top = map.top + r * 16;
+      drawFall(g, { left, right: left + wide * 16, top, bottom: top + tall * 16 + (this.foamy(this.cell(map, x, y + tall) & 0x3ff) ? FOAM : 0), seed: x * 31 + y }, place, lit, now);
+    }
   }
 
   /** Breaking waves on every visible water square. Each square keeps its own rhythm so the sea does not pulse as one. */
@@ -1006,7 +1039,7 @@ export class World {
     g.globalCompositeOperation = 'source-over';
   }
 
-  private actor({ image, x, y, w, h, shadow, size = 1 }: Actor, kx: number, ky: number): Item {
+  private actor({ image, x, y, w, h, shadow, size = 1, behind }: Actor, kx: number, ky: number): Item {
     const foot = y + h - 88, left = x - 120, paint = (g: CanvasRenderingContext2D, dark: boolean) => {
       const s = this.sprite.getContext('2d');
       if (!s) return;
@@ -1034,6 +1067,6 @@ export class World {
       paint(g, dark);
       g.restore();
     };
-    return { foot: foot + 0.5, draw: (g) => sized(g, false), ...(shadow ? { shade: (g: CanvasRenderingContext2D) => sized(g, true) } : {}) };
+    return { foot: foot + (behind ? -24 : 0.5), draw: (g) => sized(g, false), ...(shadow ? { shade: (g: CanvasRenderingContext2D) => sized(g, true) } : {}) };
   }
 }
