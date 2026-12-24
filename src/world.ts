@@ -9,7 +9,7 @@ export interface Memory { u8: Uint8Array; u16: Uint16Array; u32: Uint32Array; wr
 /** Map artwork read from the cartridge, for when the game has replaced it in video memory. */
 interface Stored { place: number; tiles: Uint8Array; colours: Uint32Array }
 export interface MapView { data: number; width: number; height: number; heroX: number; heroY: number; left: number; top: number }
-export interface Actor { image: ImageData; x: number; y: number; w: number; h: number; shadow: boolean; size?: number; behind?: boolean }
+export interface Actor { image: ImageData; x: number; y: number; w: number; h: number; shadow: boolean; size?: number; behind?: boolean; person?: boolean }
 
 // Buildings peek in from below before their doors do, so read far enough down to know where each one ends.
 const LEFT = 13, RIGHT = 14, UP = 15, DOWN = 14;
@@ -19,6 +19,9 @@ const NEARBY = 26;
 const TALL_GRASS = new Set([0x02, 0x03, 0x24]), WATER = new Set([0x10, 0x11, 0x12, 0x13, 0x14, 0x15]);
 const FALLING = 0x13, FALLS_NEAR = 16, FOAM = 11;
 const WALL = 2, WALL_H = WALL * 16, TALLEST_BUILDING = 8;
+// The game draws people taller than doorways, and tilting the view flattens house fronts further. Outdoors, people shrink and fronts grow until they fit.
+const PEOPLE = 0.78, FRONT_H = WALL_H * 1.4, PERSON_H = 32, GHOST = 0.45;
+const raised = (z: number) => (z > 0 ? (z * FRONT_H) / WALL_H : z);
 const DISTANCE = 420, SCALE = 4.4;
 // Looking down shortens upright things; this gives them back most of their drawn height.
 const STAND = 1.5;
@@ -27,7 +30,7 @@ type Kind = 0 | 1 | 2 | 3 | 4 | 5 | 6; // flat, foliage, small object, building,
 const OBJECT = 2, BUILDING = 3, ROOM_WALL = 4, FURNITURE = 5, VOID = 6, TALLEST_WALL = 3, TOP = 1, SIDE = 2, EVERYWHERE = 24, RARE = 4, HOT_SPRING = 0x28, ESCALATORS = new Set([0x6a, 0x6b]), DARK_CORNER = 24, SLANT = 6;
 const ROOM_LIGHT = { sx: 2, sy: 3, shadow: 0.24 };
 interface Plan { key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; cornered: boolean; lifted: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; beneath: Uint16Array; leafy: (id: number) => boolean }
-interface Item { foot: number; draw: (g: CanvasRenderingContext2D) => void; shade?: (g: CanvasRenderingContext2D) => void }
+interface Item { foot: number; draw: (g: CanvasRenderingContext2D) => void; shade?: (g: CanvasRenderingContext2D) => void; hides?: (x: number, y: number) => boolean; body?: () => [number, number] }
 
 interface Artwork { ground: HTMLCanvasElement; solid: HTMLCanvasElement; props: HTMLCanvasElement; dark: HTMLCanvasElement }
 interface Glow { x: number; y: number; z: number }
@@ -757,7 +760,7 @@ export class World {
       g.drawImage(scene.art.ground, 0, row, TW, 1, x, sy, TW * s, 1);
     }
     sea?.();
-    const kx = light.sx / 9, ky = Math.max(0.25, light.sy / 9), items = [...scene.items, ...actors.map((a) => this.actor(a, kx, ky))].sort((a, b) => a.foot - b.foot);
+    const kx = light.sx / 9, ky = Math.max(0.25, light.sy / 9), people = actors.map((a) => { const person = scene.soft && (a.person || (a.h === PERSON_H && a.w <= PERSON_H)); return this.actor(person ? { ...a, person, size: (a.size ?? 1) * PEOPLE } : a, kx, ky); }), items = [...scene.items, ...people].sort((a, b) => a.foot - b.foot);
     const s = this.shadows.getContext('2d');
     if (scene.soft) this.softShade(g, items, light.shadow);
     else if (s && light.shadow > 0.01) {
@@ -770,6 +773,14 @@ export class World {
       g.globalAlpha = 1;
     }
     for (const i of items) i.draw(g);
+    // Houses are tall enough to hide someone walking behind them, so they show faintly through the roof.
+    for (const p of people) {
+      const [x, y] = p.body?.() ?? [-1, -1];
+      if (!p.body || !items.some((i) => i.foot > p.foot && i.hides?.(x, y))) continue;
+      g.globalAlpha = GHOST;
+      p.draw(g);
+      g.globalAlpha = 1;
+    }
     if (scene.soft) this.haze(g);
   }
 
@@ -950,9 +961,13 @@ export class World {
   /** One column of a building: the lowest rows are its front wall and the rest is the roof, sloping up and back. */
   private building(art: HTMLCanvasElement, x: number, originY: number, c: number, r: number, end: number, meets: number, openLeft: boolean, openRight: boolean, kx: number, ky: number, paint: Uint32Array | null): Item {
     const front = originY + meets * 16, { roof, wall } = this.shape(r, end, meets), back = front - roof, u = c * 16, v = r * 16, rise = 10;
-    const ridge = (t: number) => WALL_H + Math.sin(Math.min(1, t * 1.25) * Math.PI * 0.5) * rise;
+    const ridge = (t: number) => FRONT_H + Math.sin(Math.min(1, t * 1.25) * Math.PI * 0.5) * rise;
     return {
       foot: front,
+      hides: (px, py) => {
+        const [near, low, s] = this.at(x, front, 0), [far, high, t] = this.at(x, back, 0);
+        return px >= Math.min(near, far) && px <= Math.max(near + 16 * s, far + 16 * t) && py < low && py > high - ridge(1) * this.lens.cos * this.lens.stand * t;
+      },
       draw: (g) => {
         if (paint) {
           for (const [deep, dark] of [[3.5, 0.14], [1.8, 0.2]] as const) { g.fillStyle = `rgba(8, 20, 36, ${dark})`; this.quad(g, [[x + (openLeft ? 4 : 0), front - 1, 0], [x + (openRight ? 12 : 16), front - 1, 0], [x + (openRight ? 12 : 16), front + deep, 0], [x + (openLeft ? 4 : 0), front + deep, 0]]); }
@@ -960,10 +975,10 @@ export class World {
           if (openLeft && x > 0) this.flank(g, x + 2, front, back, ridge, this.average(paint, u, v + roof + 8));
         }
         this.rows(g, art, u, v, 16, roof, x, (i) => [0, back + ((front - back) * i) / roof, ridge(1 - i / roof)], true);
-        this.rows(g, art, u, v + roof, 16, wall, x, (i) => [0, front, WALL_H - i], true);
+        this.rows(g, art, u, v + roof, 16, wall, x, (i) => [0, front, raised(WALL_H - i)], true);
       },
       shade: (g) => {
-        const dx = WALL_H * kx, dy = WALL_H * ky;
+        const dx = FRONT_H * kx, dy = FRONT_H * ky;
         this.quad(g, [[x, front, 0], [x + 16, front, 0], [x + 16 + dx, front + dy, 0], [x + dx, front + dy, 0]]);
         const edge = kx > 0 ? (openRight ? x + 16 : null) : openLeft ? x : null;
         if (edge !== null) this.quad(g, [[edge, front, 0], [edge, back, 0], [edge + dx, back + dy, 0], [edge + dx, front + dy, 0]]);
@@ -989,7 +1004,7 @@ export class World {
     const deep = front + (back - front) * 0.88, steps = [0, 0.2, 0.4, 0.6, 0.8], under = steps.map((t): [number, number] => [front + (deep - front) * t, ridge(t) - 2]);
     under.push([deep, ridge(0.8) - 8]);
     shape([[front, 0], ...under, [deep, 0]], 0.68);
-    shape([[front, WALL_H - 7], ...under, [deep, ridge(0.8) - 12]], 0.5);
+    shape([[front, FRONT_H - 7], ...under, [deep, ridge(0.8) - 12]], 0.5);
     for (const z of [8, 16]) shape([[front, z], [front, z + 1], [deep, z + 1], [deep, z]], 0.58);
     shape([[front, 0], [front, 4], [deep, 4], [deep, 0]], 0.46);
   }
@@ -1018,7 +1033,7 @@ export class World {
         px[i] = 0xff000000 | (Math.min(255, blue) << 16) | (Math.min(255, green) << 8) | Math.min(255, red);
       }
     }
-    if (panes > 14) this.glows.push({ x: originX + c * 16 + 8, y: originY + meets * 16, z: height / panes });
+    if (panes > 14) this.glows.push({ x: originX + c * 16 + 8, y: originY + meets * 16, z: raised(height / panes) });
   }
 
   /** Light from the windows, added after the night has darkened everything else. */
@@ -1039,7 +1054,7 @@ export class World {
     g.globalCompositeOperation = 'source-over';
   }
 
-  private actor({ image, x, y, w, h, shadow, size = 1, behind }: Actor, kx: number, ky: number): Item {
+  private actor({ image, x, y, w, h, shadow, size = 1, behind, person }: Actor, kx: number, ky: number): Item {
     const foot = y + h - 88, left = x - 120, paint = (g: CanvasRenderingContext2D, dark: boolean) => {
       const s = this.sprite.getContext('2d');
       if (!s) return;
@@ -1067,6 +1082,6 @@ export class World {
       paint(g, dark);
       g.restore();
     };
-    return { foot: foot + (behind ? -24 : 0.5), draw: (g) => sized(g, false), ...(shadow ? { shade: (g: CanvasRenderingContext2D) => sized(g, true) } : {}) };
+    return { ...(person ? { body: (): [number, number] => { const [cx, cy, s] = this.at(left + w / 2, foot, 0); return [cx, cy - 8 * s]; } } : {}), foot: foot + (behind ? -24 : 0.5), draw: (g) => sized(g, false), ...(shadow ? { shade: (g: CanvasRenderingContext2D) => sized(g, true) } : {}) };
   }
 }

@@ -23,7 +23,7 @@ const ROOM = 8, UNDERGROUND = 4, UNDERWATER = 5, MAP_HEADER = 0x37318, SETTLE_FR
 const HERO_X = 112, HERO_Y = 72;
 // Black draws people 26 pixels tall; Emerald draws them 21.
 // The hero sits on top of a Pokemon while swimming, so at full size the pair would tower over everyone else.
-const HERO_SIZE = 21 / 26, SWIM_SIZE = 0.78;
+const HERO_SIZE = 21 / 26, SWIM_SIZE = 0.88;
 const AVATAR = 0x37590, OBJECTS = 0x37350, OBJECT_SIZE = 0x24, SPRITES = 0x20630, SPRITE_SIZE = 0x44;
 const WAYS: (Way | undefined)[] = [undefined, 'down', 'up', 'left', 'right'];
 // The blue shape the game draws under a surfing hero. A party member takes its place.
@@ -457,7 +457,7 @@ export class DepthView {
         const frame = black ? this.black.walker(this.look.slot, hero.gait, hero.way, hero.step) : null;
         if (hero.gait === 'swim' && surfer && w === 32) {
           const image = this.afloat(surfer, hero.way, frame ?? this.fromScreen(c, (b & 0x1000) !== 0));
-          if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 30 - WATERLINE, w: 64, h: 64, shadow: false, size: SWIM_SIZE * (black ? HERO_SIZE : 1) }); continue; }
+          if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 30 - WATERLINE, w: 64, h: 64, shadow: false, size: SWIM_SIZE * (black ? HERO_SIZE : 1), person: true }); continue; }
         }
         if (frame) {
           const image = new ImageData(64, 64);
@@ -471,7 +471,7 @@ export class DepthView {
       // Hopping ashore, the game leaves its blue shape in the water for a moment. The Pokemon waits there instead.
       if (hero && !surfer && (c & 0x3ff) === this.raft.tile && w === 32 && h === 32 && performance.now() - this.raft.at < LEAVING) {
         const image = this.afloat(this.ride(), this.raft.way, null);
-        if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 22 - WATERLINE, w: 64, h: 64, shadow: false, size: SWIM_SIZE * (black ? HERO_SIZE : 1), behind: true }); continue; }
+        if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 22 - WATERLINE, w: 64, h: 64, shadow: false, size: SWIM_SIZE * (black ? HERO_SIZE : 1), person: true, behind: true }); continue; }
       }
       const image = new ImageData(64, 64), px = new Uint32Array(image.data.buffer), priority = (c >> 10) & 3;
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
