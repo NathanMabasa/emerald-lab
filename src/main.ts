@@ -289,7 +289,7 @@ $<HTMLSelectElement>('time').addEventListener('change', (e) => {
 function drawView(): void {
   view.hidden = !(running && camera.draw());
   // The original picture sits underneath, so keep it covered until the 3D view has found the game.
-  $('stage').dataset.finding = String(running && camera.searching && performance.now() - startedAt < 8000);
+  $('stage').dataset.finding = String(running && camera.searching && performance.now() - startedAt < (source ? 60_000 : 8000));
   const choice = running && source ? camera.choosing() : null;
   if (choice && (choice !== look.slot || $('hero').hidden)) {
     look.slot = choice;

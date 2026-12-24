@@ -258,8 +258,9 @@ export class DepthView {
     const map = this.findMap();
     const { u8, u16, u32, hw } = this, room = u8[hw.wram + MAP_TYPE] === ROOM;
     if (map && (outdoors || room) && this.solid3d) {
-      this.world.render(ctx, { u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, colours, map, this.actors(colours, false), light, room, outdoors && lit ? { water: this.water, now } : null);
+      this.world.render(ctx, { u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, colours, map, this.actors(colours, false), light, room, outdoors && lit ? { water: this.water, now } : null, outdoors);
       this.drawLight(ctx, light);
+      if (outdoors && lit) this.world.glow(ctx, light.lamp);
       if (outdoors && lit) this.ambience.draw(ctx, now, this.travelled.x, this.travelled.y, light.lamp, light.calm);
       if (lit) this.sky.draw(ctx, now, this.travelled.x * ZOOM, this.travelled.y * ZOOM);
       this.drawOverlay(ctx, colours, dispcnt);

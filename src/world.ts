@@ -1,6 +1,7 @@
 /** Builds a 3D scene from the running game's own map: ground, standing trees and signs, and solid buildings. */
 import type { Water } from './surf';
 import { Arena, type Place, type Terrain } from './arena';
+import { FINE, Meadow } from './meadow';
 import type { Air, Light } from './sky';
 
 export interface Memory { u8: Uint8Array; u16: Uint16Array; u32: Uint32Array; wram: number; rom: number; vram: number; stored?: Stored }
@@ -21,17 +22,19 @@ const DISTANCE = 420, SCALE = 4.4;
 const STAND = 1.5;
 
 type Kind = 0 | 1 | 2 | 3 | 4 | 5 | 6; // flat, foliage, small object, building, room wall, furniture, empty space outside a room
-const BUILDING = 3, ROOM_WALL = 4, FURNITURE = 5, VOID = 6, TALLEST_WALL = 3, TOP = 1, SIDE = 2, EVERYWHERE = 24, RARE = 4, HOT_SPRING = 0x28;
+const OBJECT = 2, BUILDING = 3, ROOM_WALL = 4, FURNITURE = 5, VOID = 6, TALLEST_WALL = 3, TOP = 1, SIDE = 2, EVERYWHERE = 24, RARE = 4, HOT_SPRING = 0x28;
 const ROOM_LIGHT = { sx: 2, sy: 3, shadow: 0.24 };
-interface Plan { key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; lifted: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; leafy: (id: number) => boolean }
+interface Plan { key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; lifted: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; beneath: Uint16Array; leafy: (id: number) => boolean }
 interface Item { foot: number; draw: (g: CanvasRenderingContext2D) => void; shade?: (g: CanvasRenderingContext2D) => void }
 
 interface Artwork { ground: HTMLCanvasElement; solid: HTMLCanvasElement; props: HTMLCanvasElement; dark: HTMLCanvasElement }
-interface Scene { room: boolean; art: Artwork; items: Item[]; originX: number; originY: number }
-interface Lens { sin: number; cos: number; stand: number; scale: number; x: number; y: number; panX: number }
+interface Glow { x: number; y: number; z: number }
+interface Scene { soft: boolean; room: boolean; art: Artwork; items: Item[]; originX: number; originY: number }
+interface Lens { sin: number; cos: number; stand: number; scale: number; x: number; y: number; panX: number; distance: number }
 
-const lens = (degrees: number, stand: number, scale: number, y: number): Lens => ({ sin: Math.sin((degrees * Math.PI) / 180), cos: Math.cos((degrees * Math.PI) / 180), stand, scale, x: 480, y, panX: 0 });
-const WALKING = lens(54, STAND, SCALE, 350);
+const lens = (degrees: number, stand: number, scale: number, y: number, distance = DISTANCE): Lens => ({ sin: Math.sin((degrees * Math.PI) / 180), cos: Math.cos((degrees * Math.PI) / 180), stand, scale, x: 480, y, panX: 0, distance });
+const WALKING = lens(54, STAND, SCALE, 350), STROLLING = lens(46, 1.34, 4.7, 372, 310);
+const SHADE = 4, HAZE = 0.32;
 const PRIMARY_COLOURS = 6 * 16, MAP_COLOURS = 13 * 16;
 /** The console's own compression: a run of literal bytes and copies of earlier ones. */
 export function unpack(from: Uint8Array, at: number, limit: number): Uint8Array {
@@ -59,6 +62,13 @@ export class World {
   private lens: Lens = WALKING;
   private readonly sprite = canvas(64, 64);
   private readonly shadows = canvas(960, 640);
+  private readonly softShadows = canvas(960 / SHADE, 640 / SHADE);
+  private readonly meadow = new Meadow();
+  private readonly turf = canvas(TW * FINE, TH * FINE);
+  private turfKey = '';
+  private glows: Glow[] = [];
+  private readonly indexes = new Map<number, Uint16Array>();
+  private indexed = 0;
   private plan: Plan | null = null;
   private arrived = { key: '', at: 0 };
   private m!: Memory;
@@ -66,7 +76,7 @@ export class World {
 
   /** Map pixels, measured from the hero's feet, to picture pixels. */
   private at(x: number, y: number, z: number): [number, number, number] {
-    const { sin, cos, stand, scale, panX, x: cx, y: cy } = this.lens, s = (scale * DISTANCE) / Math.max(40, DISTANCE - y * cos - z * sin);
+    const { sin, cos, stand, scale, panX, x: cx, y: cy, distance } = this.lens, s = (scale * distance) / Math.max(40, distance - y * cos - z * sin);
     return [cx + (x - panX) * s, cy + (y * sin - z * cos * stand) * s, s];
   }
 
@@ -88,7 +98,7 @@ export class World {
   }
 
   /** Draws one 16 by 16 map square; layer 0 is the ground half, layer 1 the half drawn above it. */
-  private square(id: number, layer: 0 | 1, out: Uint32Array, ox: number, oy: number): number {
+  private square(id: number, layer: 0 | 1, out: Uint32Array, ox: number, oy: number, without?: Uint8Array): number {
     const { u8, u16, u32, rom, vram, stored } = this.m, { set, index } = this.tileset(id), art = stored?.tiles ?? u8, first = stored ? 0 : vram;
     const table = (u32[(set + 12) >> 2] ?? 0) - 0x08000000 + rom + index * 16 + layer * 8;
     let drawn = 0;
@@ -96,13 +106,29 @@ export class World {
       const entry = u16[(table + q * 2) >> 1] ?? 0, tile = first + (entry & 0x3ff) * 32, bank = (entry >> 12) << 4;
       for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
         const tx = entry & 0x400 ? 7 - x : x, ty = entry & 0x800 ? 7 - y : y, pair = art[tile + ty * 4 + (tx >> 1)] ?? 0, c = tx & 1 ? pair >> 4 : pair & 15;
-        if (!c) continue;
+        if (!c || without?.[bank | c]) continue;
         out[(oy + (q >> 1) * 8 + y) * TW + ox + (q & 1) * 8 + x] = this.colours[bank | c] ?? 0;
         drawn++;
       }
     }
     return drawn;
   }
+
+  /** The colour numbers of a whole square, which stay the same while the game fades. */
+  private numbers = (id: number): Uint16Array => {
+    const known = this.indexes.get(id);
+    if (known) return known;
+    const { u8, u16, u32, rom, vram, stored } = this.m, { set, index } = this.tileset(id), art = stored?.tiles ?? u8, first = stored ? 0 : vram, out = new Uint16Array(256);
+    for (let n = 0; n < 8; n++) {
+      const entry = u16[((u32[(set + 12) >> 2] ?? 0) - 0x08000000 + rom + index * 16 + n * 2) >> 1] ?? 0, tile = first + (entry & 0x3ff) * 32, bank = (entry >> 12) << 4, q = n & 3;
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+        const tx = entry & 0x400 ? 7 - x : x, ty = entry & 0x800 ? 7 - y : y, pair = art[tile + ty * 4 + (tx >> 1)] ?? 0, c = tx & 1 ? pair >> 4 : pair & 15;
+        if (c) out[((q >> 1) * 8 + y) * 16 + (q & 1) * 8 + x] = bank | c;
+      }
+    }
+    this.indexes.set(id, out);
+    return out;
+  };
 
   private cell(map: MapView, x: number, y: number): number {
     const { u16, u32, wram, rom } = this.m, inside = x >= 0 && y >= 0 && x < map.width && y < map.height;
@@ -157,7 +183,7 @@ export class World {
       green.set(id, is);
       return is;
     };
-    if (room) return { key, leafy, afloat: new Uint8Array(w * h), sea: 0, lawn: 0, front: new Int16Array(w * h), ...this.surveyRoom(map) };
+    if (room) return { key, leafy, afloat: new Uint8Array(w * h), sea: 0, lawn: 0, front: new Int16Array(w * h), beneath: new Uint16Array(w * h), ...this.surveyRoom(map) };
     for (let i = 0; i < w * h; i++) {
       const v = this.cell(map, i % w, Math.floor(i / w)), id = v & 0x3ff, b = this.behaviour(id);
       door[i] = DOORS.has(b) ? 1 : 0;
@@ -257,8 +283,10 @@ export class World {
     for (let i = w * (h - 1) - 1; i >= 0; i--) {
       const id = this.cell(map, i % w, Math.floor(i / w)) & 0x3ff;
       if (!solid[i] && kind[i + w] === BUILDING && this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0) kind[i] = BUILDING;
+      // Lamp heads and tall signs overhang the square behind them.
+      if (!solid[i] && kind[i] === 0 && kind[i + w] === OBJECT && solid[i + w] && !this.meadow.isFlower(id) && this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0) kind[i] = OBJECT;
     }
-    return { key, kind, floor, leafy, wall: 0, lifted: new Uint8Array(w * h), afloat, sea, lawn, front: this.fronts(kind, w, h) };
+    return { key, kind, floor, leafy, wall: 0, lifted: new Uint8Array(w * h), afloat, sea, lawn, front: this.fronts(kind, w, h), beneath: new Uint16Array(w * h) };
   }
 
   /** The row where each building column meets its front wall. A doorway that sticks out shares the wall beside it, so the building stays in one piece. */
@@ -355,12 +383,12 @@ export class World {
     return { kind, floor, wall, lifted };
   }
 
-  render(g: CanvasRenderingContext2D, memory: Memory, colours: Uint32Array, map: MapView, actors: Actor[], sun: Light, room: boolean, sea: { water: Water; now: number } | null): void {
+  render(g: CanvasRenderingContext2D, memory: Memory, colours: Uint32Array, map: MapView, actors: Actor[], sun: Light, room: boolean, sea: { water: Water; now: number } | null, soft = false): void {
     this.m = memory;
     this.colours = colours;
-    this.lens = WALKING;
+    this.lens = soft ? STROLLING : WALKING;
     const light = room ? { ...sun, ...ROOM_LIGHT } : sun;
-    this.paint(g, this.build(this.art, map, light, room), actors, light, sea && sea.water !== 'calm' ? () => this.whitecaps(g, map, sea.water, sea.now) : null);
+    this.paint(g, this.build(this.art, map, light, room, soft), actors, light, sea && sea.water !== 'calm' ? () => this.whitecaps(g, map, sea.water, sea.now) : null);
   }
 
   isWater(memory: Memory, map: MapView, x: number, y: number): boolean {
@@ -506,8 +534,8 @@ export class World {
     return this.stored;
   }
 
-  private build(art: Artwork, map: MapView, light: Light, room: boolean): Scene {
-    const plan = this.survey(map, room), firstX = map.heroX + BORDER - LEFT, firstY = map.heroY + BORDER - UP;
+  private build(art: Artwork, map: MapView, light: Light, room: boolean, soft: boolean): Scene {
+    const plan = this.survey(map, room), bare = soft ? this.till(map, plan) : undefined, firstX = map.heroX + BORDER - LEFT, firstY = map.heroY + BORDER - UP;
     const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < map.width && y < map.height;
     const kindAt = (c: number, r: number): number => {
       const x = firstX + c, y = firstY + r;
@@ -526,19 +554,32 @@ export class World {
         if (kind === ROOM_WALL) this.square(plan.floor, 0, flatPx, x, y);
         continue;
       }
-      if (!kind) { this.square(id, 0, flatPx, x, y); this.square(id, 1, flatPx, x, y); continue; }
+      const planted = soft && kind === 1 && this.meadow.isTreePart(id), fallen = soft && kind === 1 && this.meadow.isLedge(id);
+      if (soft && !kind && this.meadow.isPlain(id, this.numbers)) continue;
+      if (soft && !kind && this.meadow.isFlower(id)) { this.square(id, 0, upPx, x, y, bare); this.square(id, 1, upPx, x, y, bare); continue; }
+      if (!kind || fallen) { this.square(id, 0, flatPx, x, y, bare); this.square(id, 1, flatPx, x, y, bare); continue; }
       const out = kind === FURNITURE ? propPx : upPx;
-      const raised = this.square(id, 1, out, x, y), whole = kind === ROOM_WALL || raised < 48 || (kind === BUILDING && (v & 0xc00) !== 0);
+      const cut = soft ? this.meadow.trim : undefined, raised = planted ? 0 : this.square(id, 1, out, x, y, cut), overhang = kind === OBJECT && !(v & 0xc00), whole = !overhang && (kind === ROOM_WALL || raised < 48 || (kind === BUILDING && (v & 0xc00) !== 0));
       // Furniture stands on the rug or boards drawn beneath it, so keep those on the floor.
-      const wet = inside(firstX + c, firstY + r) && plan.afloat[(firstY + r) * map.width + firstX + c] === 1, under = kind === FURNITURE && !whole ? id : wet ? plan.sea : kind === 1 ? plan.lawn : plan.floor;
-      this.square(under, 0, flatPx, x, y);
-      if (under !== id) this.square(under, 1, flatPx, x, y);
-      if (whole) { this.square(id, 0, out, x, y); this.square(id, 1, out, x, y); }
+      const wet = inside(firstX + c, firstY + r) && plan.afloat[(firstY + r) * map.width + firstX + c] === 1, under = overhang || (kind === FURNITURE && !whole) ? id : wet ? plan.sea : soft ? this.beneath(map, plan, firstX + c, firstY + r) : kind === 1 ? plan.lawn : plan.floor;
+      this.square(under, 0, flatPx, x, y, bare);
+      if (under !== id) this.square(under, 1, flatPx, x, y, bare);
+      if (planted) continue;
+      if (whole) { this.square(id, 0, out, x, y, cut); this.square(id, 1, out, x, y, cut); }
+    }
+    const originX = map.left - 120 - LEFT * 16, originY = map.top - 88 - UP * 16;
+    const frontOf = (c: number, r: number, end: number) => Math.min(end, Math.max(r + 1, (plan.front[(firstY + end - 1) * map.width + firstX + c] ?? 0) - firstY || end));
+    this.glows = [];
+    if (soft) for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS; r++) {
+      if (kindAt(c, r) !== BUILDING) continue;
+      let end = r + 1;
+      while (end < ROWS && kindAt(c, end) === BUILDING) end++;
+      this.relief(upPx, c, r, end, frontOf(c, r, end), originX, originY, light.lamp);
+      r = end - 1;
     }
     [art.ground, art.solid, art.props].forEach((to, i) => to.getContext('2d')?.putImageData(sheets[i] as ImageData, 0, 0));
     this.silhouette(art.solid, art.dark);
 
-    const originX = map.left - 120 - LEFT * 16, originY = map.top - 88 - UP * 16;
     const kx = light.sx / 9, ky = Math.max(0.25, light.sy / 9), items: Item[] = [];
     for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS; r++) {
       const kind = kindAt(c, r);
@@ -550,14 +591,16 @@ export class World {
         const { foot, draw } = this.card(art.solid, art.dark, c * 16, r * 16, 16, (end - r) * 16, x, originY + end * 16, kx, ky);
         items.push({ foot, draw });
       } else if (kind === BUILDING) {
-        const front = Math.min(end, Math.max(r + 1, (plan.front[(firstY + end - 1) * map.width + firstX + c] ?? 0) - firstY || end));
-        items.push(this.building(art.solid, x, originY, c, r, end, front, kindAt(c - 1, front - 1) !== BUILDING, kindAt(c + 1, front - 1) !== BUILDING, kx, ky));
+        const front = frontOf(c, r, end);
+        items.push(this.building(art.solid, x, originY, c, r, end, front, kindAt(c - 1, front - 1) !== BUILDING, kindAt(c + 1, front - 1) !== BUILDING, kx, ky, soft ? upPx : null));
       }
-      else for (let bottom = kind === 1 ? this.treeBase(map, plan, firstX + c, firstY + end) - firstY : end; bottom > r; bottom -= 2) {
-        const top = Math.max(0, r, bottom - 2);
+      else for (let bottom = kind === 1 ? this.treeBase(map, plan, firstX + c, firstY + end) - firstY : end; bottom > r; bottom -= kind === OBJECT ? end - r : 2) {
+        const top = Math.max(0, r, kind === OBJECT ? r : bottom - 2);
         if (top >= ROWS) continue;
+        if (soft && kind === 1 && Array.from({ length: Math.min(ROWS, bottom) - top }, (_, k) => this.cell(map, firstX + c, firstY + top + k) & 0x3ff).every((id) => this.meadow.isTreePart(id) || this.meadow.isLedge(id))) continue;
         const card = this.card(art.solid, art.dark, c * 16, top * 16, 16, (bottom - top) * 16, x, originY + bottom * 16, kx, ky);
-        items.push(kind === 1 ? { ...card, shade: (s) => this.canopy(s, x + 8, originY + bottom * 16, kx, ky) } : card);
+        const swimming = soft && inside(firstX + c, firstY + bottom - 1) && plan.afloat[(firstY + bottom - 1) * map.width + firstX + c] === 1;
+        items.push(swimming ? { foot: card.foot, draw: card.draw } : kind === 1 ? { ...card, shade: (s) => this.canopy(s, x + 8, originY + bottom * 16, kx, ky) } : card);
       }
       r = end - 1;
     }
@@ -565,16 +608,90 @@ export class World {
       items.push(this.sideWalls(kindAt, originX, originY, plan.wall * 16, upPx));
       items.push(...this.furniture(art.props, (c, r) => liftedAt(c, r) > 0 || stands(c, r), stands, originX, originY));
     }
-    return { room, art, items, originX, originY };
+    if (soft) items.push(...this.plants(art.solid, map, firstX, firstY, originX, originY, kx, ky));
+    return { soft, room, art, items, originX, originY };
+  }
+
+  /** Lays the soft ground for the squares around the hero. It only changes when the hero's square or the map does. */
+  private till(map: MapView, plan: Plan): Uint8Array {
+    const full = this.unfaded(), { set } = this.tileset(512);
+    if (this.indexed !== set || !plan.settled) { this.indexes.clear(); this.indexed = set; this.turfKey = ''; }
+    this.meadow.prepare(this.numbers, full, set);
+    const key = `${plan.key}:${map.heroX}:${map.heroY}`, g = this.turf.getContext('2d');
+    if (key === this.turfKey || !g) return this.meadow.ground;
+    this.turfKey = plan.settled ? key : '';
+    const firstX = map.heroX + BORDER - LEFT, firstY = map.heroY + BORDER - UP, wide = COLS + 2, ids: number[] = [];
+    for (let r = -1; r <= ROWS; r++) for (let c = -1; c <= COLS; c++) {
+      const x = firstX + c, y = firstY + r, inside = x >= 0 && y >= 0 && x < map.width && y < map.height, id = this.cell(map, x, y) & 0x3ff;
+      ids.push((inside ? plan.kind[y * map.width + x] : plan.leafy(id)) ? -1 : id);
+    }
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+      const near = [0, 1, 2].flatMap((dy) => ids.slice((r + dy) * wide + c, (r + dy) * wide + c + 3));
+      g.drawImage(this.meadow.square(near, firstX + c, firstY + r, this.numbers), c * 16 * FINE, r * 16 * FINE);
+    }
+    return this.meadow.ground;
+  }
+
+  /** The ground most of the squares around something stand on, so sand carries on under a cactus and paving under a lamp. */
+  private beneath(map: MapView, plan: Plan, x: number, y: number): number {
+    const at = y * map.width + x, inside = x >= 0 && y >= 0 && x < map.width && y < map.height, known = inside ? plan.beneath[at] ?? 0 : 0;
+    if (known) return known;
+    const votes = new Map<number, number>();
+    for (let reach = 1; reach <= 3 && !votes.size; reach++) for (let j = y - reach; j <= y + reach; j++) for (let i = x - reach; i <= x + reach; i++) {
+      if (i < 0 || j < 0 || i >= map.width || j >= map.height || plan.kind[j * map.width + i]) continue;
+      const v = this.cell(map, i, j), id = v & 0x3ff, b = this.behaviour(id);
+      if (v & 0xc00 || WATER.has(b)) continue;
+      const own = this.meadow.isTuft(id) || this.meadow.isFlower(id) ? plan.lawn : id;
+      votes.set(own, (votes.get(own) ?? 0) + 1);
+    }
+    const found = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? plan.lawn;
+    if (inside) plan.beneath[at] = found;
+    return found;
+  }
+
+  private plants(art: HTMLCanvasElement, map: MapView, firstX: number, firstY: number, originX: number, originY: number, kx: number, ky: number): Item[] {
+    const items: Item[] = [], { tree, tuft } = this.meadow, now = performance.now() / 1000, idAt = (c: number, r: number) => this.cell(map, firstX + c, firstY + r) & 0x3ff;
+    for (let r = 0; r < ROWS; r++) for (let c = -1; c <= COLS; c++) {
+      const id = idAt(c, r), root = tree && this.meadow.rooted(id, idAt(c - 1, r), idAt(c, r + 1)), x = originX + c * 16, y = originY + r * 16, wind = Math.sin(now * 1.3 + (firstX + c) * 0.9 + (firstY + r) * 0.6);
+      if (tree && root) {
+        const middle = x + root.middle * 16, ground = y + root.foot * 16 - 1;
+        items.push({ foot: y + 15, draw: (g) => this.billboard(g, tree.image, middle, ground, tree.w, tree.h, wind * 0.012), shade: (g) => this.pool(g, middle + kx * 9, ground - 3 + ky * 8, 17, 11) });
+      } else if (tuft && this.meadow.isTuft(id)) {
+        items.push({ foot: y + 15, draw: (g) => this.billboard(g, tuft.image, x + 8, y + 15, tuft.w + 1, tuft.h, wind * 0.07), shade: (g) => this.pool(g, x + 8, y + 13, 7, 4) });
+      } else if (c >= 0 && this.meadow.isFlower(id)) {
+        items.push({ foot: y + 14, draw: (g) => this.billboard(g, art, x + 8, y + 14, 16, 16, wind * 0.05, [c * 16, r * 16]), shade: (g) => this.pool(g, x + 8, y + 13, 7, 4) });
+      }
+    }
+    return items;
+  }
+
+  /** An upright picture that leans a little from its foot. */
+  private billboard(g: CanvasRenderingContext2D, image: HTMLCanvasElement, x: number, foot: number, w: number, h: number, lean: number, from?: [number, number]): void {
+    const [sx, sy, s] = this.at(x, foot, 0), high = h * this.lens.cos * this.lens.stand * s;
+    if (sx < -w * s || sx > 960 + w * s || sy < 0 || sy - high > 640) return;
+    g.save();
+    g.transform(1, 0, -lean, 1, sx, sy);
+    g.imageSmoothingEnabled = !from;
+    if (from) g.drawImage(image, from[0], from[1], w, h, (-w / 2) * s, -high, w * s, high);
+    else g.drawImage(image, (-w / 2) * s, -high, w * s, high);
+    g.restore();
+  }
+
+  private pool(g: CanvasRenderingContext2D, x: number, y: number, rx: number, ry: number): void {
+    const [cx, cy, s] = this.at(x, y, 0);
+    g.beginPath();
+    g.ellipse(cx, cy, rx * s, ry * s * this.lens.sin, 0, 0, Math.PI * 2);
+    g.fill();
   }
 
   private paint(g: CanvasRenderingContext2D, scene: Scene, actors: Actor[], light: Light, sea: (() => void) | null): void {
-    const { originX, originY } = scene, { sin, cos, scale, y: cy } = this.lens, W = 960, H = 640;
+    const { originX, originY } = scene, { sin, cos, scale, y: cy, distance } = this.lens, W = 960, H = 640;
     g.imageSmoothingEnabled = false;
     g.fillStyle = scene.room ? '#000' : '#10142a';
     g.fillRect(0, 0, W, H);
+    if (scene.soft) this.layTurf(g, originX, originY);
     for (let sy = 0; sy < H; sy++) {
-      const v = (sy + 0.5 - cy) / (scale * DISTANCE), y = (v * DISTANCE) / (sin + v * cos), row = Math.floor(y - originY);
+      const v = (sy + 0.5 - cy) / (scale * distance), y = (v * distance) / (sin + v * cos), row = Math.floor(y - originY);
       if (row < 0 || row >= TH) continue;
       const [x, , s] = this.at(originX, y, 0);
       g.drawImage(scene.art.ground, 0, row, TW, 1, x, sy, TW * s, 1);
@@ -582,7 +699,8 @@ export class World {
     sea?.();
     const kx = light.sx / 9, ky = Math.max(0.25, light.sy / 9), items = [...scene.items, ...actors.map((a) => this.actor(a, kx, ky))].sort((a, b) => a.foot - b.foot);
     const s = this.shadows.getContext('2d');
-    if (s && light.shadow > 0.01) {
+    if (scene.soft) this.softShade(g, items, light.shadow);
+    else if (s && light.shadow > 0.01) {
       s.clearRect(0, 0, W, H);
       s.imageSmoothingEnabled = false;
       s.fillStyle = '#0b1230';
@@ -592,6 +710,51 @@ export class World {
       g.globalAlpha = 1;
     }
     for (const i of items) i.draw(g);
+    if (scene.soft) this.haze(g);
+  }
+
+  private layTurf(g: CanvasRenderingContext2D, originX: number, originY: number): void {
+    const { sin, cos, scale, y: cy, distance } = this.lens;
+    g.imageSmoothingEnabled = true;
+    for (let sy = 0; sy < 640; sy++) {
+      const v = (sy + 0.5 - cy) / (scale * distance), y = (v * distance) / (sin + v * cos), row = Math.floor((y - originY) * FINE);
+      if (row < 0 || row >= TH * FINE) continue;
+      const [x, , s] = this.at(originX, y, 0);
+      g.drawImage(this.turf, 0, row, TW * FINE, 1, x, sy, TW * s, 1);
+    }
+    g.imageSmoothingEnabled = false;
+    const tint = this.meadow.fade(this.colours, this.unfaded());
+    if (Math.min(...tint) > 0.98) return;
+    g.globalCompositeOperation = 'multiply';
+    g.fillStyle = `rgb(${tint.map((t) => Math.round(t * 255)).join(',')})`;
+    g.fillRect(0, 0, 960, 640);
+    g.globalCompositeOperation = 'source-over';
+  }
+
+  /** Shadows drawn small and stretched back up come out with soft edges. */
+  private softShade(g: CanvasRenderingContext2D, items: Item[], strength: number): void {
+    const s = this.softShadows.getContext('2d');
+    if (!s || strength <= 0.01) return;
+    s.setTransform(1, 0, 0, 1, 0, 0);
+    s.clearRect(0, 0, this.softShadows.width, this.softShadows.height);
+    s.scale(1 / SHADE, 1 / SHADE);
+    s.fillStyle = '#0b2a3a';
+    for (const i of items) i.shade?.(s);
+    g.imageSmoothingEnabled = true;
+    g.globalAlpha = Math.min(0.5, strength * 1.15);
+    g.drawImage(this.softShadows, 0, 0, 960, 640);
+    g.globalAlpha = 1;
+    g.imageSmoothingEnabled = false;
+  }
+
+  /** Cool mist over the distance. The day's light is multiplied over it afterwards, so it follows the hour. */
+  private haze(g: CanvasRenderingContext2D): void {
+    const lit = Math.min(...this.meadow.fade(this.colours, this.unfaded())), mist = g.createLinearGradient(0, 0, 0, 300);
+    mist.addColorStop(0, `rgba(150, 214, 214, ${HAZE * lit})`);
+    mist.addColorStop(0.5, `rgba(150, 214, 206, ${HAZE * 0.36 * lit})`);
+    mist.addColorStop(1, 'rgba(150, 214, 200, 0)');
+    g.fillStyle = mist;
+    g.fillRect(0, 0, 960, 300);
   }
 
   /**
@@ -725,12 +888,17 @@ export class World {
   }
 
   /** One column of a building: the lowest rows are its front wall and the rest is the roof, sloping up and back. */
-  private building(art: HTMLCanvasElement, x: number, originY: number, c: number, r: number, end: number, meets: number, openLeft: boolean, openRight: boolean, kx: number, ky: number): Item {
-    const front = originY + meets * 16, roof = Math.max(16, (meets - r - WALL) * 16), wall = Math.max(WALL_H, (end - r) * 16 - roof), back = front - roof, u = c * 16, v = r * 16, rise = 10;
+  private building(art: HTMLCanvasElement, x: number, originY: number, c: number, r: number, end: number, meets: number, openLeft: boolean, openRight: boolean, kx: number, ky: number, paint: Uint32Array | null): Item {
+    const front = originY + meets * 16, { roof, wall } = this.shape(r, end, meets), back = front - roof, u = c * 16, v = r * 16, rise = 10;
     const ridge = (t: number) => WALL_H + Math.sin(Math.min(1, t * 1.25) * Math.PI * 0.5) * rise;
     return {
       foot: front,
       draw: (g) => {
+        if (paint) {
+          for (const [deep, dark] of [[3.5, 0.14], [1.8, 0.2]] as const) { g.fillStyle = `rgba(8, 20, 36, ${dark})`; this.quad(g, [[x + (openLeft ? 4 : 0), front - 1, 0], [x + (openRight ? 12 : 16), front - 1, 0], [x + (openRight ? 12 : 16), front + deep, 0], [x + (openLeft ? 4 : 0), front + deep, 0]]); }
+          if (openRight && x + 16 < 0) this.flank(g, x + 14, front, back, ridge, this.average(paint, u + 8, v + roof + 8));
+          if (openLeft && x > 0) this.flank(g, x + 2, front, back, ridge, this.average(paint, u, v + roof + 8));
+        }
         this.rows(g, art, u, v, 16, roof, x, (i) => [0, back + ((front - back) * i) / roof, ridge(1 - i / roof)], true);
         this.rows(g, art, u, v + roof, 16, wall, x, (i) => [0, front, WALL_H - i], true);
       },
@@ -741,6 +909,74 @@ export class World {
         if (edge !== null) this.quad(g, [[edge, front, 0], [edge, back, 0], [edge + dx, back + dy, 0], [edge + dx, front + dy, 0]]);
       },
     };
+  }
+
+  private shape(r: number, end: number, meets: number): { roof: number; wall: number } {
+    const roof = Math.max(16, (meets - r - WALL) * 16);
+    return { roof, wall: Math.max(WALL_H, (end - r) * 16 - roof) };
+  }
+
+  /** The side of a house, seen when it stands left or right of the middle. */
+  private flank(g: CanvasRenderingContext2D, x: number, front: number, back: number, ridge: (t: number) => number, [r, gr, b]: [number, number, number]): void {
+    const { cos, stand } = this.lens, spot = (y: number, z: number): [number, number] => { const [sx, sy, s] = this.at(x, y, 0); return [sx, sy - z * cos * stand * s]; };
+    const shape = (points: [number, number][], level: number) => {
+      g.fillStyle = `rgb(${Math.round(r * level)}, ${Math.round(gr * level)}, ${Math.round(b * level)})`;
+      g.beginPath();
+      points.forEach(([y, z], i) => { const [px, py] = spot(y, z); if (i) g.lineTo(px, py); else g.moveTo(px, py); });
+      g.closePath();
+      g.fill();
+    };
+    const deep = front + (back - front) * 0.88, steps = [0, 0.2, 0.4, 0.6, 0.8], under = steps.map((t): [number, number] => [front + (deep - front) * t, ridge(t) - 2]);
+    under.push([deep, ridge(0.8) - 8]);
+    shape([[front, 0], ...under, [deep, 0]], 0.68);
+    shape([[front, WALL_H - 7], ...under, [deep, ridge(0.8) - 12]], 0.5);
+    for (const z of [8, 16]) shape([[front, z], [front, z + 1], [deep, z + 1], [deep, z]], 0.58);
+    shape([[front, 0], [front, 4], [deep, 4], [deep, 0]], 0.46);
+  }
+
+  private average(px: Uint32Array, u: number, v: number): [number, number, number] {
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let y = v; y < v + 16; y += 3) for (let x = u; x < u + 8; x++) { const c = px[y * TW + x] ?? 0; if (!c) continue; r += c & 255; g += (c >> 8) & 255; b += (c >> 16) & 255; n++; }
+    return n ? [r / n, g / n, b / n] : [120, 120, 130];
+  }
+
+  /** Shades a column of a house where its shape would catch less light, and lights its windows after dark. */
+  private relief(px: Uint32Array, c: number, r: number, end: number, meets: number, originX: number, originY: number, lamp: number): void {
+    const { roof, wall } = this.shape(r, end, meets), top = r * 16, tall = (end - r) * 16;
+    let panes = 0, height = 0;
+    for (let y = 0; y < tall; y++) {
+      const down = y - roof, level = down < 0 ? 1.08 - 0.2 * (y / roof) : down < 7 ? 0.76 + down * 0.034 : wall - down < 5 ? 0.84 : 1;
+      for (let x = 0; x < 16; x++) {
+        const i = (top + y) * TW + c * 16 + x, p = px[i] ?? 0;
+        if (!p) continue;
+        let red = p & 255, green = (p >> 8) & 255, blue = (p >> 16) & 255;
+        if (down >= 3 && blue > 130 && blue > red * 1.35 && blue > green * 0.9) {
+          panes++;
+          height += wall - down;
+          red += (255 - red) * lamp; green += (226 - green) * lamp; blue += (140 - blue) * lamp;
+        } else { red *= level; green *= level; blue *= level; }
+        px[i] = 0xff000000 | (Math.min(255, blue) << 16) | (Math.min(255, green) << 8) | Math.min(255, red);
+      }
+    }
+    if (panes > 14) this.glows.push({ x: originX + c * 16 + 8, y: originY + meets * 16, z: height / panes });
+  }
+
+  /** Light from the windows, added after the night has darkened everything else. */
+  glow(g: CanvasRenderingContext2D, lamp: number): void {
+    if (lamp < 0.05 || !this.glows.length) return;
+    const { cos, stand } = this.lens;
+    g.globalCompositeOperation = 'lighter';
+    for (const { x, y, z } of this.glows) {
+      const [sx, sy, s] = this.at(x, y, 0), pane = sy - z * cos * stand * s;
+      for (const [cy, size, strength] of [[pane, 17, 0.42], [sy + 9 * s, 20, 0.16]] as const) {
+        const warm = g.createRadialGradient(sx, cy, 0, sx, cy, size * s);
+        warm.addColorStop(0, `rgba(255, 176, 84, ${strength * lamp})`);
+        warm.addColorStop(1, 'rgba(255, 150, 60, 0)');
+        g.fillStyle = warm;
+        g.fillRect(sx - size * s, cy - size * s, size * s * 2, size * s * 2);
+      }
+    }
+    g.globalCompositeOperation = 'source-over';
   }
 
   private actor({ image, x, y, w, h, shadow, size = 1 }: Actor, kx: number, ky: number): Item {
