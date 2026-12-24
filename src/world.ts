@@ -9,7 +9,7 @@ export interface Memory { u8: Uint8Array; u16: Uint16Array; u32: Uint32Array; wr
 /** Map artwork read from the cartridge, for when the game has replaced it in video memory. */
 interface Stored { place: number; tiles: Uint8Array; colours: Uint32Array }
 export interface MapView { data: number; width: number; height: number; heroX: number; heroY: number; left: number; top: number }
-export interface Actor { image: ImageData; x: number; y: number; w: number; h: number; shadow: boolean; size?: number; behind?: boolean; person?: boolean }
+export interface Actor { image: ImageData; x: number; y: number; w: number; h: number; shadow: boolean; size?: number; behind?: boolean; person?: boolean; hero?: boolean }
 
 // Buildings peek in from below before their doors do, so read far enough down to know where each one ends.
 const LEFT = 13, RIGHT = 14, UP = 15, DOWN = 14;
@@ -20,7 +20,7 @@ const TALL_GRASS = new Set([0x02, 0x03, 0x24]), WATER = new Set([0x10, 0x11, 0x1
 const FALLING = 0x13, FALLS_NEAR = 16, FOAM = 11;
 const WALL = 2, WALL_H = WALL * 16, TALLEST_BUILDING = 8;
 // The game draws people taller than doorways, and tilting the view flattens house fronts further. Outdoors, people shrink and fronts grow until they fit.
-const PEOPLE = 0.78, FRONT_H = WALL_H * 1.4, PERSON_H = 32, GHOST = 0.45;
+const PEOPLE = 0.78, FRONT_H = WALL_H * 1.4, PERSON_H = 32, SEE_THROUGH = 0.36, CLEARING = 180;
 const raised = (z: number) => (z > 0 ? (z * FRONT_H) / WALL_H : z);
 const DISTANCE = 420, SCALE = 4.4;
 // Looking down shortens upright things; this gives them back most of their drawn height.
@@ -30,7 +30,7 @@ type Kind = 0 | 1 | 2 | 3 | 4 | 5 | 6; // flat, foliage, small object, building,
 const OBJECT = 2, BUILDING = 3, ROOM_WALL = 4, FURNITURE = 5, VOID = 6, TALLEST_WALL = 3, TOP = 1, SIDE = 2, EVERYWHERE = 24, RARE = 4, HOT_SPRING = 0x28, ESCALATORS = new Set([0x6a, 0x6b]), DARK_CORNER = 24, SLANT = 6;
 const ROOM_LIGHT = { sx: 2, sy: 3, shadow: 0.24 };
 interface Plan { key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; cornered: boolean; lifted: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; beneath: Uint16Array; leafy: (id: number) => boolean }
-interface Item { foot: number; draw: (g: CanvasRenderingContext2D) => void; shade?: (g: CanvasRenderingContext2D) => void; hides?: (x: number, y: number) => boolean; body?: () => [number, number] }
+interface Item { foot: number; draw: (g: CanvasRenderingContext2D) => void; shade?: (g: CanvasRenderingContext2D) => void; hides?: (x: number, y: number) => boolean; house?: { c: number; from: number; to: number }; body?: () => [number, number] }
 
 interface Artwork { ground: HTMLCanvasElement; solid: HTMLCanvasElement; props: HTMLCanvasElement; dark: HTMLCanvasElement }
 interface Glow { x: number; y: number; z: number }
@@ -74,6 +74,8 @@ export class World {
   private glows: Glow[] = [];
   private readonly indexes = new Map<number, Uint16Array>();
   private indexed = 0;
+  private readonly veil = canvas(960, 640);
+  private hiddenAt = 0;
   private plan: Plan | null = null;
   private arrived = { key: '', at: 0 };
   private m!: Memory;
@@ -760,7 +762,7 @@ export class World {
       g.drawImage(scene.art.ground, 0, row, TW, 1, x, sy, TW * s, 1);
     }
     sea?.();
-    const kx = light.sx / 9, ky = Math.max(0.25, light.sy / 9), people = actors.map((a) => { const person = scene.soft && (a.person || (a.h === PERSON_H && a.w <= PERSON_H)); return this.actor(person ? { ...a, person, size: (a.size ?? 1) * PEOPLE } : a, kx, ky); }), items = [...scene.items, ...people].sort((a, b) => a.foot - b.foot);
+    const kx = light.sx / 9, ky = Math.max(0.25, light.sy / 9), people = actors.map((a) => { const person = scene.soft && (a.person || (a.h === PERSON_H && a.w <= PERSON_H)); return this.actor(person ? { ...a, size: (a.size ?? 1) * PEOPLE } : a, kx, ky); }), items = [...scene.items, ...people].sort((a, b) => a.foot - b.foot);
     const s = this.shadows.getContext('2d');
     if (scene.soft) this.softShade(g, items, light.shadow);
     else if (s && light.shadow > 0.01) {
@@ -772,16 +774,33 @@ export class World {
       g.drawImage(this.shadows, 0, 0);
       g.globalAlpha = 1;
     }
-    for (const i of items) i.draw(g);
-    // Houses are tall enough to hide someone walking behind them, so they show faintly through the roof.
-    for (const p of people) {
-      const [x, y] = p.body?.() ?? [-1, -1];
-      if (!p.body || !items.some((i) => i.foot > p.foot && i.hides?.(x, y))) continue;
-      g.globalAlpha = GHOST;
-      p.draw(g);
+    const veiled = this.hiding(items, people), last = items.filter((i) => veiled.has(i)).at(-1), v = this.veil.getContext('2d'), now = performance.now();
+    if (!last) this.hiddenAt = now;
+    else v?.clearRect(0, 0, W, H);
+    for (const i of items) {
+      if (!v || !veiled.has(i)) { i.draw(g); continue; }
+      v.imageSmoothingEnabled = false;
+      i.draw(v);
+      if (i !== last) continue;
+      g.globalAlpha = Math.max(SEE_THROUGH, 1 - ((now - this.hiddenAt) / CLEARING) * (1 - SEE_THROUGH));
+      g.drawImage(this.veil, 0, 0);
       g.globalAlpha = 1;
     }
     if (scene.soft) this.haze(g);
+  }
+
+  /** Every column of the house standing between the hero and the camera, so it can turn see-through as one piece. */
+  private hiding(items: Item[], people: Item[]): Set<Item> {
+    const hero = people.find((p) => p.body), found = new Set<Item>();
+    if (!hero?.body) return found;
+    const [x, y] = hero.body(), houses = items.filter((i) => i.house), queue = houses.filter((i) => i.foot > hero.foot && i.hides?.(x, y));
+    for (const i of queue) {
+      if (found.has(i)) continue;
+      found.add(i);
+      const a = i.house;
+      if (a) queue.push(...houses.filter(({ house: b }) => b && Math.abs(b.c - a.c) === 1 && b.from < a.to && a.from < b.to));
+    }
+    return found;
   }
 
   private layTurf(g: CanvasRenderingContext2D, originX: number, originY: number): void {
@@ -964,6 +983,7 @@ export class World {
     const ridge = (t: number) => FRONT_H + Math.sin(Math.min(1, t * 1.25) * Math.PI * 0.5) * rise;
     return {
       foot: front,
+      house: { c, from: r, to: end },
       hides: (px, py) => {
         const [near, low, s] = this.at(x, front, 0), [far, high, t] = this.at(x, back, 0);
         return px >= Math.min(near, far) && px <= Math.max(near + 16 * s, far + 16 * t) && py < low && py > high - ridge(1) * this.lens.cos * this.lens.stand * t;
@@ -1054,7 +1074,7 @@ export class World {
     g.globalCompositeOperation = 'source-over';
   }
 
-  private actor({ image, x, y, w, h, shadow, size = 1, behind, person }: Actor, kx: number, ky: number): Item {
+  private actor({ image, x, y, w, h, shadow, size = 1, behind, hero }: Actor, kx: number, ky: number): Item {
     const foot = y + h - 88, left = x - 120, paint = (g: CanvasRenderingContext2D, dark: boolean) => {
       const s = this.sprite.getContext('2d');
       if (!s) return;
@@ -1082,6 +1102,6 @@ export class World {
       paint(g, dark);
       g.restore();
     };
-    return { ...(person ? { body: (): [number, number] => { const [cx, cy, s] = this.at(left + w / 2, foot, 0); return [cx, cy - 8 * s]; } } : {}), foot: foot + (behind ? -24 : 0.5), draw: (g) => sized(g, false), ...(shadow ? { shade: (g: CanvasRenderingContext2D) => sized(g, true) } : {}) };
+    return { ...(hero ? { body: (): [number, number] => { const [cx, cy, s] = this.at(left + w / 2, foot, 0); return [cx, cy - 8 * s]; } } : {}), foot: foot + (behind ? -24 : 0.5), draw: (g) => sized(g, false), ...(shadow ? { shade: (g: CanvasRenderingContext2D) => sized(g, true) } : {}) };
   }
 }

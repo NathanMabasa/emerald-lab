@@ -463,7 +463,7 @@ export class DepthView {
           const image = new ImageData(64, 64);
           for (let y = 0; y < 32; y++) image.data.set(frame.data.subarray(y * 128, y * 128 + 128), y * 256);
           this.follow(image, hero.bank, colours);
-          found.push({ image, x: x0 + w / 2 - 16, y: y0, w: 32, h: 32, shadow: true, size: HERO_SIZE });
+          found.push({ image, x: x0 + w / 2 - 16, y: y0, w: 32, h: 32, shadow: true, size: HERO_SIZE, hero: true });
           continue;
         }
       }
@@ -483,7 +483,7 @@ export class DepthView {
         const v = sx & 1 ? pair >> 4 : pair & 15;
         if (v) px[y * 64 + x] = colours[256 + ((c >> 12) << 4) + v] ?? 0;
       }
-      found.push({ image, x: x0, y: y0, w, h, shadow: priority === 2 && h === 32 && w <= 32 });
+      found.push({ image, x: x0, y: y0, w, h, shadow: priority === 2 && h === 32 && w <= 32, hero: h === 32 && (c & 0x3ff) === hero?.tile && c >> 12 === hero.bank });
     }
     return found;
   }
