@@ -43,6 +43,13 @@ function rounder(from: Uint32Array, w: number, h: number): Uint32Array {
   return out;
 }
 
+/** A round brush over the 48 pixel wide neighbourhood: where each of its pixels sits, and how much it counts. */
+const BRUSH = (() => {
+  const spots = Array.from({ length: (REACH * 2) ** 2 }, (_, n) => [(n % (REACH * 2)) - REACH, Math.floor(n / (REACH * 2)) - REACH] as const)
+    .map(([x, y]) => ({ at: y * 48 + x, weight: 1 - Math.hypot(x + 0.5, y + 0.5) / REACH })).filter(({ weight }) => weight > 0);
+  return { at: Int16Array.from(spots, (s) => s.at), weight: Float32Array.from(spots, (s) => s.weight) };
+})();
+
 interface Standing { image: HTMLCanvasElement; w: number; h: number }
 
 export class Meadow {
@@ -148,11 +155,12 @@ export class Meadow {
     if (!paths) return out;
     for (let y = 0; y <= 16; y++) for (let x = 0; x <= 16; x++) {
       let total = 0, weight = 0;
-      for (let dy = -REACH; dy < REACH; dy++) for (let dx = -REACH; dx < REACH; dx++) {
-        const k = kinds[(16 + y + dy) * 48 + 16 + x + dx] ?? HIDDEN, far = 1 - Math.hypot(dx + 0.5, dy + 0.5) / REACH;
-        if (k === HIDDEN || far <= 0) continue;
-        weight += far;
-        total += k * far;
+      const centre = (16 + y) * 48 + 16 + x;
+      for (let n = 0; n < BRUSH.at.length; n++) {
+        const k = kinds[centre + (BRUSH.at[n] as number)] as number, near = BRUSH.weight[n] as number;
+        if (k === HIDDEN) continue;
+        weight += near;
+        total += k * near;
       }
       out[y * 17 + x] = weight ? total / weight : 0;
     }
