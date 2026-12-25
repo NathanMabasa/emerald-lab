@@ -8,6 +8,8 @@ export const TYPE_NAMES = ['NORMAL', 'FIGHTING', 'FLYING', 'POISON', 'GROUND', '
 export const TYPE_COLOURS = ['#8d8f7c', '#b5432f', '#7a8fd6', '#94499b', '#b8904a', '#a08a4c', '#8a9a24', '#64549a', '#7f8ea3', '#5f8a80', '#dd6a2c', '#3f82dc', '#4c9f45', '#c99a16', '#d9527f', '#4aa9b8', '#5a55cf', '#5b4a42'];
 const COLUMNS = W / 8, ROWS = H / 8, TEXT = 0xfffaf6f2, TEXT_SHADOW = 0xff5c4636, OTHER_TEXT = 0xff7ab8ff, ARROW_TALL = 8, LEAN = 0.13;
 const MAP_WINDOW_BANK = 15, FRAME_COLOURS = 10, INSIDE = 1, OTHER = 2, HOLE = 4, SPEECH_COLUMNS = 24;
+// Measured from the top of the game's own sign: where its lettering starts and how many lines that takes.
+const SIGN_BANK = 14, SIGN = { wide: 104, tall: 36, words: 14, letters: 12 };
 
 export function slab(g: G, x: number, y: number, w: number, h: number): void {
   g.beginPath();
@@ -79,7 +81,15 @@ export class Windows {
         spread.push(next);
       }
     }
+    const sign = this.sign(read, tiles, frame);
+    if (sign) this.plate(g, sign - SIGN.tall);
     for (let i = 0; i < read.length; i++) {
+      const y = Math.floor(i / W);
+      if (sign && y < sign && i % W < SIGN.wide) {
+        const v = (read[i] ?? 0) & 15, from = sign - SIGN.tall + SIGN.words;
+        if (y >= from && y < from + SIGN.letters && (v === 2 || v === 3)) px[i] = v === 2 ? TEXT : TEXT_SHADOW;
+        continue;
+      }
       const c = read[i] ?? 0, v = c & 15, at = (Math.floor(i / W) >> 3) * COLUMNS + ((i % W) >> 3);
       if (!c || frame[at]) continue;
       if (!tiles[at]) px[i] = colours[c] ?? 0;
@@ -87,6 +97,33 @@ export class Windows {
     }
     // The game darkens its own white paper when a scene fades, so our panels follow it.
     this.panels(g, px, tiles, ((colours[MAP_WINDOW_BANK * 16 + 1] ?? 0) & 255) / 255);
+  }
+
+  /** The sign that slides in with the name of a place. Returns the line under it, or 0 when there is none. */
+  private sign(read: Uint8Array, tiles: Uint8Array, frame: Uint8Array): number {
+    let bottom = 0, painted = 0;
+    for (let y = 0; y < SIGN.tall; y++) for (let x = 0; x < SIGN.wide; x++) {
+      const c = read[y * W + x] ?? 0, at = (y >> 3) * COLUMNS + (x >> 3);
+      if (!c) continue;
+      if (c >> 4 !== SIGN_BANK || tiles[at] || frame[at]) return 0;
+      painted++;
+      bottom = y + 1;
+    }
+    return painted > bottom * SIGN.wide * 0.5 ? bottom : 0;
+  }
+
+  private plate(g: G, top: number): void {
+    const y = (top + 7) * SCALE, w = SIGN.wide * SCALE, h = 24 * SCALE, shape = (dx: number, right: number) => {
+      g.beginPath();
+      g.moveTo(dx, y + dx); g.lineTo(right + dx, y + dx); g.lineTo(right - h * LEAN * 2 + dx, y + h + dx); g.lineTo(dx, y + h + dx);
+      g.fill();
+    };
+    g.fillStyle = 'rgba(9, 13, 24, 0.45)';
+    shape(6, w);
+    g.fillStyle = ACCENT;
+    shape(0, w);
+    g.fillStyle = '#1a2338';
+    shape(0, w - 8);
   }
 
   private panels(g: G, px: Uint32Array, tiles: Uint8Array, lit: number): void {
