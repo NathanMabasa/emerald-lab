@@ -673,7 +673,7 @@ export class World {
     }
     if (room) {
       if (!plan.cornered) items.push(this.sideWalls(kindAt, originX, originY, plan.wall * 16, upPx));
-      items.push(...this.furniture(art.props, (c, r) => liftedAt(c, r) > 0 || stands(c, r), stands, originX, originY));
+      items.push(...this.furniture(art.props, (c, r) => liftedAt(c, r) > 0 || stands(c, r), stands, (c, r) => liftedAt(c, r) === SIDE && !this.overhead(this.cell(map, firstX + c, firstY + r) & 0x3ff), originX, originY));
     }
     if (soft) items.push(...this.plants(art.solid, map, firstX, firstY, originX, originY, kx, ky));
     return { soft, room, art, items, originX, originY };
@@ -855,7 +855,7 @@ export class World {
    * A top painted onto the square above belongs only to the piece below it. Joining it to anything else would merge
    * furniture on both sides of a gap, and hide whoever walks between them.
    */
-  private furniture(art: HTMLCanvasElement, part: (c: number, r: number) => boolean, solid: (c: number, r: number) => boolean, originX: number, originY: number): Item[] {
+  private furniture(art: HTMLCanvasElement, part: (c: number, r: number) => boolean, solid: (c: number, r: number) => boolean, underfoot: (c: number, r: number) => boolean, originX: number, originY: number): Item[] {
     const seen = new Set<number>(), items: Item[] = [];
     for (let start = 0; start < COLS * ROWS; start++) {
       if (seen.has(start) || !part(start % COLS, Math.floor(start / COLS))) continue;
@@ -871,17 +871,26 @@ export class World {
         }
       }
       const rows = group.map((i) => Math.floor(i / COLS)), base = Math.max(...rows) + 1, foot = originY + base * 16;
-      items.push({
-        foot,
+      // Paint that people walk over must not cover them, even when it belongs to furniture reaching nearer the camera.
+      const order = (i: number) => {
+        const c = i % COLS;
+        let r = Math.floor(i / COLS);
+        while (part(c, r) && !solid(c, r)) r++;
+        return underfoot(c, r) ? originY + (r + 1) * 16 : foot;
+      };
+      const layers = new Map<number, number[]>();
+      for (const i of group) layers.set(order(i), [...(layers.get(order(i)) ?? []), i]);
+      for (const [depth, squares] of layers) items.push({
+        foot: depth,
         draw: (g) => {
           const { sin } = this.lens;
-          for (const i of group) {
+          for (const i of squares) {
             const c = i % COLS, r = Math.floor(i / COLS), [x, y, s] = this.at(originX + c * 16, foot, 0);
             g.drawImage(art, c * 16, r * 16, 16, 16, x, y - (base - r) * 16 * sin * s, 16 * s + 0.6, 16 * sin * s + 0.6);
           }
         },
         shade: (g) => {
-          for (const i of group) {
+          for (const i of squares) {
             const c = i % COLS, r = Math.floor(i / COLS), x = originX + c * 16, y = originY + (r + 1) * 16;
             if (solid(c, r) && !solid(c, r + 1)) this.quad(g, [[x, y - 3, 0], [x + 16, y - 3, 0], [x + 19, y + 5, 0], [x + 3, y + 5, 0]]);
           }
