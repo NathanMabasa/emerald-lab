@@ -7,6 +7,7 @@ export const INK = '#f2f6fa', FAINT = '#9fb0c6', DARK_INK = '#172036', DARK_FAIN
 export const TYPE_NAMES = ['NORMAL', 'FIGHTING', 'FLYING', 'POISON', 'GROUND', 'ROCK', 'BUG', 'GHOST', 'STEEL', '???', 'FIRE', 'WATER', 'GRASS', 'ELECTRIC', 'PSYCHIC', 'ICE', 'DRAGON', 'DARK'];
 export const TYPE_COLOURS = ['#8d8f7c', '#b5432f', '#7a8fd6', '#94499b', '#b8904a', '#a08a4c', '#8a9a24', '#64549a', '#7f8ea3', '#5f8a80', '#dd6a2c', '#3f82dc', '#4c9f45', '#c99a16', '#d9527f', '#4aa9b8', '#5a55cf', '#5b4a42'];
 const COLUMNS = W / 8, ROWS = H / 8, TEXT = 0xfffaf6f2, TEXT_SHADOW = 0xff5c4636, OTHER_TEXT = 0xff7ab8ff, ARROW_TALL = 8, LEAN = 0.13;
+const MAP_WINDOW_BANK = 15, FRAME_COLOURS = 10, INSIDE = 1, OTHER = 2, HOLE = 4, SPEECH_COLUMNS = 24;
 
 export function slab(g: G, x: number, y: number, w: number, h: number): void {
   g.beginPath();
@@ -55,6 +56,42 @@ export class Windows {
       tiles[(y >> 3) * COLUMNS + (x >> 3)] = bank;
       if (v !== 1) px[y * W + x] = v === 2 ? TEXT : v === 3 ? TEXT_SHADOW : OTHER_TEXT;
     }
+    this.panels(g, px, tiles, 1);
+  }
+
+  /** The same for the map, where windows have the game's own frames around them. Whatever is not a window is kept as it is. */
+  drawOnMap(g: G, pixel: BackgroundPixel, colours: Uint32Array): void {
+    const image = new ImageData(W, H), px = new Uint32Array(image.data.buffer), tiles = new Uint8Array(COLUMNS * ROWS), used = new Uint8Array(tiles.length), read = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const c = pixel(0, x, y), at = (y >> 3) * COLUMNS + (x >> 3);
+      read[y * W + x] = c;
+      if (!c) { used[at] = (used[at] ?? 0) | HOLE; continue; }
+      used[at] = (used[at] ?? 0) | (c >> 4 === MAP_WINDOW_BANK && (c & 15) < FRAME_COLOURS ? INSIDE : OTHER);
+    }
+    const spread: number[] = [], frame = new Uint8Array(tiles.length);
+    used.forEach((kind, at) => { if (kind === INSIDE) { tiles[at] = MAP_WINDOW_BANK; spread.push(at); } });
+    for (let at = spread.pop(); at !== undefined; at = spread.pop()) {
+      const column = at % COLUMNS;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const next = at + dy * COLUMNS + dx;
+        if (column + dx < 0 || column + dx >= COLUMNS || next < 0 || next >= tiles.length || tiles[next] || frame[next] || !((used[next] ?? 0) & (INSIDE | OTHER))) continue;
+        frame[next] = 1;
+        spread.push(next);
+      }
+    }
+    for (let i = 0; i < read.length; i++) {
+      const c = read[i] ?? 0, v = c & 15, at = (Math.floor(i / W) >> 3) * COLUMNS + ((i % W) >> 3);
+      if (!c || frame[at]) continue;
+      if (!tiles[at]) px[i] = colours[c] ?? 0;
+      else if (v !== 1) px[i] = v === 2 ? TEXT : v === 3 ? TEXT_SHADOW : OTHER_TEXT;
+    }
+    // The game darkens its own white paper when a scene fades, so our panels follow it.
+    this.panels(g, px, tiles, ((colours[MAP_WINDOW_BANK * 16 + 1] ?? 0) & 255) / 255);
+  }
+
+  private panels(g: G, px: Uint32Array, tiles: Uint8Array, lit: number): void {
+    const image = new ImageData(W, H), boxes: [number, number, number, number][] = [];
+    new Uint32Array(image.data.buffer).set(px);
     const taken = new Uint8Array(tiles.length);
     for (let at = 0; at < tiles.length; at++) {
       if (!tiles[at] || taken[at]) continue;
@@ -63,7 +100,7 @@ export class Windows {
       while (right + 1 < COLUMNS && tiles[top * COLUMNS + right + 1] === bank) right++;
       while (bottom + 1 < ROWS && tiles[(bottom + 1) * COLUMNS + left] === bank) bottom++;
       for (let y = top; y <= bottom; y++) taken.fill(1, y * COLUMNS + left, y * COLUMNS + right + 1);
-      const x = left * 32 - 20, y = top * 32 - 16, w = (right - left + 1) * 32 + 40, h = (bottom - top + 1) * 32 + 32;
+      const speech = right - left >= SPEECH_COLUMNS, x = speech ? 24 : left * 32 - 20, y = top * 32 - 16, w = speech ? WIDE - 48 : (right - left + 1) * 32 + 40, h = (bottom - top + 1) * 32 + 32;
       g.fillStyle = 'rgba(9, 13, 24, 0.55)';
       g.fillRect(x + 6, y + 6, w, h);
       g.fillStyle = '#1a2338';
@@ -71,10 +108,14 @@ export class Windows {
       g.fillStyle = ACCENT;
       g.fillRect(x, y, w, 4);
       this.pointer(g, px, left * 8, top * 8, (right + 1) * 8, (bottom + 1) * 8);
+      boxes.push([x, y, w + 6, h + 6]);
     }
     this.words.getContext('2d')?.putImageData(image, 0, 0);
     g.imageSmoothingEnabled = false;
     g.drawImage(this.words, 0, 0, WIDE, TALL);
+    if (lit > 0.97) return;
+    g.fillStyle = `rgba(0, 0, 0, ${1 - lit})`;
+    for (const box of boxes) g.fillRect(...box);
   }
 
   /** Lights up the choice the game's arrow is pointing at. The arrow is the only shape that loses a row at each end, column by column. */

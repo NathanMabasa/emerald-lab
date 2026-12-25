@@ -7,6 +7,7 @@ import { openMirageIsland } from './mirage';
 import { NEEDS, type Surfer, type Water, findSurfer, waterFor } from './surf';
 import { Pack } from './pack';
 import { Roster } from './roster';
+import { Windows } from './windows';
 import { type Actor, type MapView, World } from './world';
 
 /** Redraws the running game's map closer up, with cast shadows and light around the hero. */
@@ -68,7 +69,7 @@ export class DepthView {
   private u32 = new Uint32Array(0);
   private readonly ground = Object.assign(document.createElement('canvas'), { width: W, height: GROUND_H });
   private readonly piece = Object.assign(document.createElement('canvas'), { width: 64, height: 64 });
-  private readonly overlay = Object.assign(document.createElement('canvas'), { width: W, height: H });
+  private readonly windows = new Windows();
   private readonly cover = new Uint8Array(W * GROUND_H);
   private nextSearch = 0;
   private readonly standing = Object.assign(document.createElement('canvas'), { width: W, height: GROUND_H });
@@ -673,12 +674,6 @@ export class DepthView {
 
   private drawOverlay(ctx: CanvasRenderingContext2D, colours: Uint32Array, dispcnt: number): void {
     if (!(dispcnt & 0x100)) return;
-    const image = new ImageData(W, H), px = new Uint32Array(image.data.buffer);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const c = this.pixel(0, x, y);
-      if (c) px[y * W + x] = colours[c] ?? 0;
-    }
-    this.overlay.getContext('2d')?.putImageData(image, 0, 0);
-    ctx.drawImage(this.overlay, 0, 0, this.out.width, this.out.height);
+    this.windows.drawOnMap(ctx, (bg, x, y) => this.pixel(bg, x, y), colours);
   }
 }
