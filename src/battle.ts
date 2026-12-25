@@ -236,7 +236,7 @@ export class Battle {
     const key = `${found.dex}${found.shiny}`, stand = this.stands[at.bank];
     if (stand?.key !== key || bottom > stand.bottom) this.stands[at.bank] = { key, bottom };
     const feet = (this.stands[at.bank]?.bottom ?? bottom) - 32, wide = figure.right - figure.left, tall = figure.bottom - figure.top;
-    const size = back ? Math.max(0.8, Math.min(1.5, 74 / tall)) : Math.min(1, 74 / tall), lift = back ? 3 : 0;
+    const size = Math.min(1, 74 / tall), lift = back ? 3 : 0;
     const f = this.fighters[at.bank], weak = f && f.max && f.hp / f.max <= LOW_HEALTH, pace = f?.asleep ? 1100 : weak ? 260 : 520;
     const breath = f?.hp === 0 ? 0 : Math.sin(now / pace + at.bank * 1.9), sway = f?.asleep || f?.hp === 0 ? 0 : Math.sin(now / (pace * 2.3) + at.bank) * 0.02;
     const lit = this.effects(full, colours.subarray(row, row + 16), figure, tint);
@@ -244,10 +244,10 @@ export class Battle {
     g.translate(at.x * SCALE, at.y * SCALE);
     g.transform((at.pd * 256) / det, (-at.pc * 256) / det, (-at.pb * 256) / det, (at.pa * 256) / det, 0, 0);
     g.scale(at.flip ? -SCALE : SCALE, SCALE);
-    if (!back && bottom - 32 >= feet - 2 && f?.hp !== 0) {
+    if (bottom - 32 >= feet - 2 && f?.hp !== 0) {
       g.fillStyle = 'rgba(11, 18, 48, 0.34)';
       g.beginPath();
-      g.ellipse(middle + 3, feet - 1, wide * size * 0.5, 4 + wide * 0.03, 0, 0, Math.PI * 2);
+      g.ellipse(middle + 3, feet - 1 - lift, wide * size * 0.5, 4 + wide * 0.03, 0, 0, Math.PI * 2);
       g.fill();
     }
     // A fainting fighter is wiped away from the feet up, so hide whatever the game has already removed.
