@@ -20,7 +20,8 @@ const TALL_GRASS = new Set([0x02, 0x03, 0x24]), WATER = new Set([0x10, 0x11, 0x1
 const FALLING = 0x13, FALLS_NEAR = 16, FOAM = 11;
 const WALL = 2, WALL_H = WALL * 16, TALLEST_BUILDING = 8;
 // The game draws people taller than doorways, and tilting the view flattens house fronts further. Outdoors, people shrink and fronts grow until they fit.
-const PEOPLE = 0.78, FRONT_H = WALL_H * 1.4, PERSON_H = 32, SEE_THROUGH = 0.36, CLEARING = 180;
+// The tilted camera squashes the floor, so people at full height would hide whoever stands one step behind them.
+const PEOPLE = 0.86, FRONT_H = WALL_H * 1.2, PERSON_H = 32, SEE_THROUGH = 0.36, CLEARING = 180;
 const raised = (z: number) => (z > 0 ? (z * FRONT_H) / WALL_H : z);
 const DISTANCE = 420, SCALE = 4.4;
 // Looking down shortens upright things; this gives them back most of their drawn height.
@@ -762,7 +763,7 @@ export class World {
       g.drawImage(scene.art.ground, 0, row, TW, 1, x, sy, TW * s, 1);
     }
     sea?.();
-    const kx = light.sx / 9, ky = Math.max(0.25, light.sy / 9), people = actors.map((a) => { const person = scene.soft && (a.person || (a.h === PERSON_H && a.w <= PERSON_H)); return this.actor(person ? { ...a, size: (a.size ?? 1) * PEOPLE } : a, kx, ky); }), items = [...scene.items, ...people].sort((a, b) => a.foot - b.foot);
+    const kx = light.sx / 9, ky = Math.max(0.25, light.sy / 9), people = actors.map((a) => { const person = a.person || (a.h === PERSON_H && a.w <= PERSON_H); return this.actor(person ? { ...a, size: (a.size ?? 1) * PEOPLE } : a, kx, ky); }), items = [...scene.items, ...people].sort((a, b) => a.foot - b.foot);
     const s = this.shadows.getContext('2d');
     if (scene.soft) this.softShade(g, items, light.shadow);
     else if (s && light.shadow > 0.01) {
