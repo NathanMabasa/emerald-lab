@@ -1,6 +1,6 @@
 /** The game's own lettering, read from the player's cartridge. Each letter is 16 by 16 with two bits a pixel. */
 const LETTERS = 0x64c2e4, WIDTHS = LETTERS + 0x8000, LETTER_SIZE = 64, INK = 1, SHADOW = 2;
-const OTHERS: Record<string, number> = { ' ': 0, é: 0x1b, '%': 0x5b, '!': 0xab, '?': 0xac, '.': 0xad, '-': 0xae, "'": 0xb4, '♂': 0xb5, '♀': 0xb6, ',': 0xb8, '/': 0xba, ':': 0xf0 };
+const OTHERS: Record<string, number> = { ' ': 0, é: 0x1b, '%': 0x5b, $: 0xb7, '!': 0xab, '?': 0xac, '.': 0xad, '-': 0xae, "'": 0xb4, '♂': 0xb5, '♀': 0xb6, ',': 0xb8, '/': 0xba, ':': 0xf0 };
 const code = (c: string): number => (c >= 'A' && c <= 'Z' ? 0xbb + c.charCodeAt(0) - 65 : c >= 'a' && c <= 'z' ? 0xd5 + c.charCodeAt(0) - 97 : c >= '0' && c <= '9' ? 0xa1 + Number(c) : OTHERS[c] ?? 0);
 
 export class Font {

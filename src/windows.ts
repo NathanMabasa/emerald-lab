@@ -6,8 +6,11 @@ export const W = 240, H = 160, SCALE = 4, WIDE = W * SCALE, TALL = H * SCALE;
 export const INK = '#f2f6fa', FAINT = '#9fb0c6', DARK_INK = '#172036', DARK_FAINT = '#5a6883', ON_LIGHT = 'rgba(23, 32, 54, 0.18)', PANEL = '#25304a', NIGHT = '#141b2b', ACCENT = '#4aa8ff';
 export const TYPE_NAMES = ['NORMAL', 'FIGHTING', 'FLYING', 'POISON', 'GROUND', 'ROCK', 'BUG', 'GHOST', 'STEEL', '???', 'FIRE', 'WATER', 'GRASS', 'ELECTRIC', 'PSYCHIC', 'ICE', 'DRAGON', 'DARK'];
 export const TYPE_COLOURS = ['#8d8f7c', '#b5432f', '#7a8fd6', '#94499b', '#b8904a', '#a08a4c', '#8a9a24', '#64549a', '#7f8ea3', '#5f8a80', '#dd6a2c', '#3f82dc', '#4c9f45', '#c99a16', '#d9527f', '#4aa9b8', '#5a55cf', '#5b4a42'];
-const COLUMNS = W / 8, ROWS = H / 8, TEXT = 0xfffaf6f2, TEXT_SHADOW = 0xff5c4636, OTHER_TEXT = 0xff7ab8ff, ARROW_TALL = 8, LEAN = 0.13;
+const COLUMNS = W / 8, ROWS = H / 8, TEXT = 0xfffaf6f2, TEXT_SHADOW = 0xff5c4636,  ARROW_TALL = 8, LEAN = 0.13;
 const MAP_WINDOW_BANK = 15, FRAME_COLOURS = 10, INSIDE = 1, OTHER = 2, HOLE = 4, SPEECH_COLUMNS = 24;
+// The game's coloured words come in pairs: the letters, then their shadow.
+const WORD_COLOURS: Record<number, number> = { 2: TEXT, 4: 0xff7ab8ff, 6: 0xff9be08a, 8: 0xffffc48a };
+const letter = (v: number): number => WORD_COLOURS[v] ?? (v < FRAME_COLOURS ? TEXT_SHADOW : TEXT);
 // Measured from the top of the game's own sign: where its lettering starts and how many lines that takes.
 const SIGN_BANK = 14, SIGN = { wide: 104, tall: 36, words: 14, letters: 12 };
 
@@ -56,7 +59,7 @@ export class Windows {
       const c = pixel(bg, x, y), v = c & 15, bank = c >> 4;
       if (bank < firstBank || !v) continue;
       tiles[(y >> 3) * COLUMNS + (x >> 3)] = bank;
-      if (v !== 1) px[y * W + x] = v === 2 ? TEXT : v === 3 ? TEXT_SHADOW : OTHER_TEXT;
+      if (v !== 1) px[y * W + x] = letter(v);
     }
     this.panels(g, px, tiles, 1);
   }
@@ -93,7 +96,7 @@ export class Windows {
       const c = read[i] ?? 0, v = c & 15, at = (Math.floor(i / W) >> 3) * COLUMNS + ((i % W) >> 3);
       if (!c || frame[at]) continue;
       if (!tiles[at]) px[i] = colours[c] ?? 0;
-      else if (v !== 1) px[i] = v === 2 ? TEXT : v === 3 ? TEXT_SHADOW : OTHER_TEXT;
+      else if (v !== 1) px[i] = letter(v);
     }
     // The game darkens its own white paper when a scene fades, so our panels follow it.
     this.panels(g, px, tiles, ((colours[MAP_WINDOW_BANK * 16 + 1] ?? 0) & 255) / 255);

@@ -5,17 +5,19 @@ import { type Look, type Slot, heroPalettes } from './hero';
 import { Battle } from './battle';
 import { openMirageIsland } from './mirage';
 import { NEEDS, type Surfer, type Water, findSurfer, waterFor } from './surf';
+import { Card } from './card';
 import { Pack } from './pack';
 import { Roster } from './roster';
 import { Windows } from './windows';
-import { type Actor, type MapView, World } from './world';
+import { Summary } from './summary';
+import { type Actor, type MapView, PEOPLE, World } from './world';
 
 /** Redraws the running game's map closer up, with cast shadows and light around the hero. */
 const W = 240, H = 160, ABOVE = 32, GROUND_H = 224, SCALE = 4, ZOOM = 5;
 const SIZES = [[[8, 8], [16, 16], [32, 32], [64, 64]], [[16, 8], [32, 8], [32, 16], [64, 32]], [[8, 16], [8, 32], [16, 32], [32, 64]]] as const;
 const CB2_ADDRESS = 0x22c4, FRAME_COUNTER = 0x22e0;
 // Value the US release holds at that address while the player is on the map.
-const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, BAG = 0x081aad5d, MEETING_BIRCH = 0x0802f6b1;
+const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, BAG = 0x081aad5d, SUMMARY = 0x081bfab5, CARD = 0x080c2711, MEETING_BIRCH = 0x0802f6b1;
 const SETTING_UP = new Set([0x08036761, 0x08036fad, 0x08137201, 0x081b01e1, 0x081b7f35, 0x080a92f9, 0x080a933d, 0x08059d41, 0x08059d51, 0x081aab9d, 0x081aad8d]), MAP_CODE = 0x08085dc0, MAP_CODE_END = 0x08086300;
 
 const SAVE_POINTER = 0x5d8c, SETTINGS_POINTER = 0x5d90, MAP_LAYOUT = 0x5dc0, MAP_TYPE = 0x3732f, MAP_BORDER = 7;
@@ -30,7 +32,7 @@ const WAYS: (Way | undefined)[] = [undefined, 'down', 'up', 'left', 'right'];
 // The blue shape the game draws under a surfing hero. A party member takes its place.
 const FLOAT_SPRITE = 0x1a, WATERLINE = 52;
 const SURFING = 8, CONTROLS_LOCKED = 0xf2c, SURF_BADGE = 0x1270 + 0x10d, SURF_BADGE_BIT = 8, KEEP_HERO = 2500, NOTICE = 3200;
-const SAME_COLOURS = 0.6, FEW_COLOURS = 24;
+const REFLECTED = 120, SAME_COLOURS = 0.6, FEW_COLOURS = 24;
 const NEARLY_BLACK = 0.35, LEAVING = 2000, LOST = 1200, HOLD = 4000;
 // The game's own "does anyone know Surf?" check. The A button and the party menu both ask it, so the size rule lives here.
 // Without a Surf Pokemon to show, the hero would sit on the game's plain blue shape.
@@ -50,6 +52,8 @@ export class DepthView {
   private readonly battle: Battle;
   private readonly roster: Roster;
   private readonly pack = new Pack();
+  private readonly summary = new Summary();
+  private readonly card = new Card();
   private readonly ambience = new Ambience();
   private shownAt = 0;
   private drawnAt = -Infinity;
@@ -250,6 +254,7 @@ export class DepthView {
     if (this.callback === IN_BATTLE && this.solid3d) return this.drawBattle(ctx);
     if (this.callback === PARTY_MENU) return this.roster.draw(ctx, { u8: this.u8, wram: this.hw.wram, rom: this.hw.rom }, (bg, x, y) => this.pixel(bg, x, y), this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), performance.now());
     if (this.callback === BAG) return this.drawBag(ctx);
+    if (this.callback === SUMMARY || this.callback === CARD) return this.drawPages(ctx, this.callback === CARD);
     if (this.callback === MEETING_BIRCH) return this.battle.introduce(ctx, { u8: this.u8, u16: this.u16, ...this.hw }, this.colours(), (bg, x, y) => this.pixel(bg, x, y), performance.now());
     if (this.callback !== ON_MAP && this.callback !== BATTLE_STARTING) return false;
     const colours = this.colours();
@@ -334,6 +339,12 @@ export class DepthView {
     const hw = this.hw as Hardware, base = (pointer: number) => hw.wram + (this.u32[(hw.iwram + pointer) >> 2] ?? 0) - 0x02000000;
     const memory = { u8: this.u8, u16: this.u16, wram: hw.wram, rom: hw.rom, save: base(SAVE_POINTER), settings: base(SETTINGS_POINTER) };
     return this.pack.draw(ctx, memory, (bg, x, y) => this.pixel(bg, x, y), this.battle.fade({ u8: this.u8, u16: this.u16, ...hw }, 0, 256), performance.now());
+  }
+
+  private drawPages(ctx: CanvasRenderingContext2D, card: boolean): boolean {
+    const hw = this.hw as Hardware, { u8, u16, u32 } = this, now = performance.now(), fade = this.battle.fade({ u8, u16, ...hw }, 0, 256), pixel = (bg: number, x: number, y: number) => this.pixel(bg, x, y);
+    if (!card) return this.summary.draw(ctx, { u8, u16, u32, ...hw }, this.black, pixel, fade, now);
+    return this.card.draw(ctx, { u8, u16, u32, ...hw, save: hw.wram + (u32[(hw.iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000 }, this.black, pixel, fade, now);
   }
 
   /** The map stays loaded during a battle, so it can be drawn again behind the fighters. */
@@ -454,6 +465,12 @@ export class DepthView {
       const [w, h] = shape, affine = a & 0x100;
       const x0 = (b & 0x1ff) >= W ? (b & 0x1ff) - 512 : b & 0x1ff, y0 = (a & 255) >= H ? (a & 255) - 256 : a & 255;
       if (x0 <= -w || y0 <= -h) continue;
+      const upsideDown = affine ? ((this.u16[(oam >> 1) + ((b >> 9) & 31) * 16 + 15] ?? 0) & 0x8000) !== 0 : (b & 0x2000) !== 0;
+      if (upsideDown && ((c >> 10) & 3) === 3 && h === 32 && w <= 32) {
+        const frame = hero && black && hero.gait !== 'swim' && (c & 0x3ff) === hero.tile ? this.black.walker(this.look.slot, hero.gait, hero.way, hero.step) : null;
+        found.push({ image: this.mirrored(colours, c, w, x0 + w / 2, y0, frame), x: x0 + w / 2 - 16, y: y0, w: 32, h: 32, shadow: false, flat: true });
+        continue;
+      }
       if (hero && (c & 0x3ff) === hero.tile && h === 32 && c >> 12 === hero.bank) {
         const frame = black ? this.black.walker(this.look.slot, hero.gait, hero.way, hero.step) : null;
         if (hero.gait === 'swim' && surfer && w === 32) {
@@ -588,6 +605,33 @@ export class DepthView {
     const gait: Gait = flags & 8 ? 'swim' : flags & 6 ? 'bike' : ran ? 'run' : 'walk';
     const object = wram + OBJECTS + (u8[wram + AVATAR + 5] ?? 0) * OBJECT_SIZE, float = (u16[(wram + SPRITES + (u8[object + FLOAT_SPRITE] ?? 0) * SPRITE_SIZE + 4) >> 1] ?? 0) & 0x3ff;
     return { float, tile: held & 0x3ff, bank: held >> 12, way, step: k >= 3 && k < 9 ? 1 + ((k - 3) & 1) : 0, gait };
+  }
+
+  /** Someone's reflection, feet first, kept to where the game leaves the water uncovered. */
+  private mirrored(colours: Uint32Array, look: number, wide: number, middle: number, top: number, frame: ImageData | null): ImageData {
+    const { oam, vram } = this.hw as Hardware, image = new ImageData(64, 64), px = new Uint32Array(image.data.buffer), from = frame && new Uint32Array(frame.data.buffer), size = PEOPLE * (frame ? HERO_SIZE : 1), now = performance.now();
+    // The game's reflection has washed-out colours of its own. The person standing there has the right ones, and the right way round.
+    let bank = look >> 12, turned = false;
+    for (let n = 0; n < 128; n++) {
+      const at = (oam >> 1) + n * 4, a = this.u16[at] ?? 0, b = this.u16[at + 1] ?? 0, c = this.u16[at + 2] ?? 0;
+      if ((a & 0x300) === 0 && (c & 0x3ff) === (look & 0x3ff) && ((c >> 10) & 3) !== 3) { bank = c >> 12; turned = (b & 0x1000) !== 0; break; }
+    }
+    for (let y = 0; y < 32; y++) {
+      const v = 31 - Math.floor(y / size), sway = Math.round(Math.sin(now / 520 + y * 0.35) * 0.6);
+      if (v < 0) break;
+      for (let x = 0; x < 32; x++) {
+        const gx = Math.floor(middle) - 16 + x, gy = top + y + ABOVE, u = Math.floor((x + sway - 15.5) / size + (frame ? 16 : wide / 2));
+        if (u < 0 || u >= (frame ? 32 : wide) || gx < 0 || gx >= W || gy < 0 || gy >= GROUND_H || (this.cover[gy * W + gx] ?? 0) < 3) continue;
+        let colour = 0;
+        if (from) colour = from[v * 32 + u] ?? 0;
+        else {
+          const sx = turned ? wide - 1 - u : u, tile = (look & 0x3ff) + (v >> 3) * (wide >> 3) + (sx >> 3), pair = this.u8[vram + 0x10000 + (tile & 0x3ff) * 32 + (v & 7) * 4 + ((sx & 7) >> 1)] ?? 0, ink = sx & 1 ? pair >> 4 : pair & 15;
+          if (ink) colour = colours[256 + (bank << 4) + ink] ?? 0;
+        }
+        if (colour >>> 24) px[y * 64 + x] = ((colour & 0xffffff) | (REFLECTED << 24)) >>> 0;
+      }
+    }
+    return image;
   }
 
   private drawActors(g: CanvasRenderingContext2D, colours: Uint32Array, left: number, top: number): void {
