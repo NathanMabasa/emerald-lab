@@ -15,7 +15,15 @@ export interface Actor { image: ImageData; x: number; y: number; w: number; h: n
 const LEFT = 13, RIGHT = 14, UP = 15, DOWN = 14;
 const COLS = LEFT + RIGHT, ROWS = UP + DOWN, TW = COLS * 16, TH = ROWS * 16;
 const UNDEFINED = 0x3ff, MAP_HEADER = 0x37318, UNFADED_COLOURS = 0x37714, SETTLE_MS = 1500, BORDER = 7, DOORS = new Set([0x60, 0x69]);
-const NEARBY = 26;
+const NEARBY = 26, LAYOUT_ID = 0x12, FLAT_TOP = 32;
+/** Buildings with more than one storey, by map layout: left, right, top and bottom squares, then the row where the roof ends and the wall begins. */
+const TOWERS: Record<number, readonly (readonly [number, number, number, number, number])[]> = {
+  2: [[24, 31, 32, 38, 36]], // Slateport: shipyard
+  4: [[7, 16, 7, 15, 9], [9, 17, 25, 30, 28], [3, 9, 43, 51, 46], [31, 34, 39, 46, 42]], // Rustboro
+  6: [[23, 31, 0, 6, 0]], // Lilycove: department store, whose roof is off the map
+  7: [[60, 68, 8, 15, 11]], // Mossdeep: space centre
+  9: [[13, 23, 0, 5, 0]], // Ever Grande: Pokemon League, whose roof is off the map
+};
 const TALL_GRASS = new Set([0x02, 0x03, 0x24]), WATER = new Set([0x10, 0x11, 0x12, 0x13, 0x14, 0x15]);
 const FALLING = 0x13, FALLS_NEAR = 16, FOAM = 11;
 const WALL = 2, WALL_H = WALL * 16, TALLEST_BUILDING = 8;
@@ -31,7 +39,7 @@ const STAND = 1.5;
 type Kind = 0 | 1 | 2 | 3 | 4 | 5 | 6; // flat, foliage, small object, building, room wall, furniture, empty space outside a room
 const OBJECT = 2, BUILDING = 3, ROOM_WALL = 4, FURNITURE = 5, VOID = 6, TALLEST_WALL = 3, TOP = 1, SIDE = 2, EVERYWHERE = 24, RARE = 4, HOT_SPRING = 0x28, ESCALATORS = new Set([0x6a, 0x6b]), DARK_CORNER = 24, SLANT = 6;
 const ROOM_LIGHT = { sx: 2, sy: 3, shadow: 0.24 };
-interface Plan { key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; cornered: boolean; lifted: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; beneath: Uint16Array; leafy: (id: number) => boolean }
+interface Plan { key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; cornered: boolean; lifted: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; eaves: Int16Array; beneath: Uint16Array; leafy: (id: number) => boolean }
 interface Item { foot: number; draw: (g: CanvasRenderingContext2D) => void; shade?: (g: CanvasRenderingContext2D) => void; hides?: (x: number, y: number) => boolean; house?: { c: number; from: number; to: number }; body?: () => [number, number] }
 
 interface Artwork { ground: HTMLCanvasElement; solid: HTMLCanvasElement; props: HTMLCanvasElement; dark: HTMLCanvasElement }
@@ -192,7 +200,7 @@ export class World {
       green.set(id, is);
       return is;
     };
-    if (room) return { key, leafy, afloat: new Uint8Array(w * h), sea: 0, lawn: 0, front: new Int16Array(w * h), beneath: new Uint16Array(w * h), ...this.surveyRoom(map) };
+    if (room) return { key, leafy, afloat: new Uint8Array(w * h), sea: 0, lawn: 0, front: new Int16Array(w * h), eaves: new Int16Array(w * h), beneath: new Uint16Array(w * h), ...this.surveyRoom(map) };
     for (let i = 0; i < w * h; i++) {
       const v = this.cell(map, i % w, Math.floor(i / w)), id = v & 0x3ff, b = this.behaviour(id);
       door[i] = DOORS.has(b) ? 1 : 0;
@@ -224,7 +232,8 @@ export class World {
       if (!hasDoor) apart.set(id, (apart.get(id) ?? 0) + 1);
     }
     for (const [id, n] of uses) if (n >= EVERYWHERE || (apart.get(id) ?? 0) * 2 > n) scenery.add(id);
-    for (const { group, hasDoor } of groups) {
+    const bricks = new Set<number>();
+    for (const { group, hasDoor } of groups.sort((a, b) => Number(b.hasDoor) - Number(a.hasDoor))) {
       // The building ends at its door; a sign or fence in front of it stays separate.
       const own = new Set(group), members = new Set<number>();
       const column = (from: number, base: number) => {
@@ -259,11 +268,14 @@ export class World {
         while (j % w && kind[j] === 1 && j - i <= 4) j++;
         if (j > i + 1 && j % w && members.has(j)) for (let k = i + 1; k < j; k++) { kind[k] = 0; members.add(k); }
       }
+      for (const i of members) bricks.add(idAt(i));
+      // A block nobody can enter is still a building when it is made of the same bricks as its neighbours.
+      if (!hasDoor && group.filter((i) => bricks.has(idAt(i))).length > group.length * 0.8) for (const i of group) members.add(i);
       for (const part of [members, new Set(group.filter((i) => !members.has(i)))]) for (const i of part) {
         if (part.has(i - w)) continue;
         let tall = 1;
         while (part.has(i + tall * w)) tall++;
-        const built = hasDoor && part === members, cave = built && own.has(i - w);
+        const built = part === members, cave = built && own.has(i - w);
         const type: Kind = built && tall > WALL && tall <= TALLEST_BUILDING ? 3 : tall <= 2 && !cave ? 2 : 0;
         for (let k = 0; k < tall; k++) kind[i + k * w] = type;
       }
@@ -295,7 +307,16 @@ export class World {
       // Lamp heads and tall signs overhang the square behind them.
       if (!solid[i] && kind[i] === 0 && kind[i + w] === OBJECT && solid[i + w] && !this.meadow.isFlower(id) && this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0) kind[i] = OBJECT;
     }
-    return { key, kind, floor, leafy, wall: 0, cornered: false, lifted: new Uint8Array(w * h), afloat, sea, lawn, front: this.fronts(kind, w, h), beneath: new Uint16Array(w * h) };
+    return { key, kind, floor, leafy, wall: 0, cornered: false, lifted: new Uint8Array(w * h), afloat, sea, lawn, front: this.fronts(kind, w, h), eaves: this.eaves(w, h), beneath: new Uint16Array(w * h) };
+  }
+
+  /** Where the wall of a tall building starts, for its squares, or 0 for the usual two rows of wall. */
+  private eaves(w: number, h: number): Int16Array {
+    const out = new Int16Array(w * h), header = (this.m.wram + MAP_HEADER + LAYOUT_ID) >> 1;
+    for (const [left, right, top, bottom, wall] of TOWERS[this.m.u16[header] ?? 0] ?? []) {
+      for (let y = top; y <= bottom; y++) out.fill(wall + BORDER, (y + BORDER) * w + left + BORDER, (y + BORDER) * w + right + BORDER + 1);
+    }
+    return out;
   }
 
   /** The row where each building column meets its front wall. A doorway that sticks out shares the wall beside it, so the building stays in one piece. */
@@ -636,12 +657,13 @@ export class World {
     }
     const originX = map.left - 120 - LEFT * 16, originY = map.top - 88 - UP * 16;
     const frontOf = (c: number, r: number, end: number) => Math.min(end, Math.max(r + 1, (plan.front[(firstY + end - 1) * map.width + firstX + c] ?? 0) - firstY || end));
+    const eavesOf = (c: number, r: number, end: number) => { const row = plan.eaves[(firstY + Math.min(end - 1, r + 1)) * map.width + firstX + c] ?? 0; return row ? row - firstY : null; };
     this.glows = [];
     if (soft) for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS; r++) {
       if (kindAt(c, r) !== BUILDING) continue;
       let end = r + 1;
       while (end < ROWS && kindAt(c, end) === BUILDING) end++;
-      this.relief(upPx, c, r, end, frontOf(c, r, end), originX, originY, light.lamp);
+      this.relief(upPx, c, r, end, frontOf(c, r, end), eavesOf(c, r, end), originX, originY, light.lamp);
       r = end - 1;
     }
     [art.ground, art.solid, art.props].forEach((to, i) => to.getContext('2d')?.putImageData(sheets[i] as ImageData, 0, 0));
@@ -659,7 +681,7 @@ export class World {
         items.push({ foot, draw });
       } else if (kind === BUILDING) {
         const front = frontOf(c, r, end);
-        items.push(this.building(art.solid, x, originY, c, r, end, front, kindAt(c - 1, front - 1) !== BUILDING, kindAt(c + 1, front - 1) !== BUILDING, kx, ky, soft ? upPx : null));
+        items.push(this.building(art.solid, x, originY, c, r, end, front, eavesOf(c, r, end), kindAt(c - 1, front - 1) !== BUILDING, kindAt(c + 1, front - 1) !== BUILDING, kx, ky, soft ? upPx : null));
       }
       else for (let bottom = kind === 1 ? this.treeBase(map, plan, firstX + c, firstY + end) - firstY : end; bottom > r; bottom -= kind === OBJECT ? end - r : 2) {
         const top = Math.max(0, r, kind === OBJECT ? r : bottom - 2);
@@ -990,27 +1012,28 @@ export class World {
   }
 
   /** One column of a building: the lowest rows are its front wall and the rest is the roof, sloping up and back. */
-  private building(art: HTMLCanvasElement, x: number, originY: number, c: number, r: number, end: number, meets: number, openLeft: boolean, openRight: boolean, kx: number, ky: number, paint: Uint32Array | null): Item {
-    const front = originY + meets * 16, { roof, wall } = this.shape(r, end, meets), back = front - roof, u = c * 16, v = r * 16, rise = 10;
-    const ridge = (t: number) => FRONT_H + Math.sin(Math.min(1, t * 1.25) * Math.PI * 0.5) * rise;
+  private building(art: HTMLCanvasElement, x: number, originY: number, c: number, r: number, end: number, meets: number, eaves: number | null, openLeft: boolean, openRight: boolean, kx: number, ky: number, paint: Uint32Array | null): Item {
+    const front = originY + meets * 16, { roof, wall, storeys } = this.shape(r, end, meets, eaves), back = front - (roof || FLAT_TOP), u = c * 16, v = r * 16, rise = roof ? 10 : 0, high = raised(storeys);
+    const ridge = (t: number) => high + Math.sin(Math.min(1, t * 1.25) * Math.PI * 0.5) * rise;
     return {
       foot: front,
       house: { c, from: r, to: end },
       hides: (px, py) => {
-        const [near, low, s] = this.at(x, front, 0), [far, high, t] = this.at(x, back, 0);
-        return px >= Math.min(near, far) && px <= Math.max(near + 16 * s, far + 16 * t) && py < low && py > high - ridge(1) * this.lens.cos * this.lens.stand * t;
+        const [near, low, s] = this.at(x, front, 0), [far, deep, t] = this.at(x, back, 0);
+        return px >= Math.min(near, far) && px <= Math.max(near + 16 * s, far + 16 * t) && py < low && py > deep - ridge(1) * this.lens.cos * this.lens.stand * t;
       },
       draw: (g) => {
         if (paint) {
           for (const [deep, dark] of [[3.5, 0.14], [1.8, 0.2]] as const) { g.fillStyle = `rgba(8, 20, 36, ${dark})`; this.quad(g, [[x + (openLeft ? 4 : 0), front - 1, 0], [x + (openRight ? 12 : 16), front - 1, 0], [x + (openRight ? 12 : 16), front + deep, 0], [x + (openLeft ? 4 : 0), front + deep, 0]]); }
-          if (openRight && x + 16 < 0) this.flank(g, x + 14, front, back, ridge, this.average(paint, u + 8, v + roof + 8));
-          if (openLeft && x > 0) this.flank(g, x + 2, front, back, ridge, this.average(paint, u, v + roof + 8));
+          if (openRight && x + 16 < 0) this.flank(g, x + 14, front, back, high, ridge, this.average(paint, u + 8, v + roof + 8));
+          if (openLeft && x > 0) this.flank(g, x + 2, front, back, high, ridge, this.average(paint, u, v + roof + 8));
         }
+        if (!roof) this.rows(g, art, u, v, 16, 1, x, (i) => [0, back + (front - back) * i, high], true);
         this.rows(g, art, u, v, 16, roof, x, (i) => [0, back + ((front - back) * i) / roof, ridge(1 - i / roof)], true);
-        this.rows(g, art, u, v + roof, 16, wall, x, (i) => [0, front, raised(WALL_H - i)], true);
+        this.rows(g, art, u, v + roof, 16, wall, x, (i) => [0, front, raised(storeys - i)], true);
       },
       shade: (g) => {
-        const dx = FRONT_H * kx, dy = FRONT_H * ky;
+        const long = Math.min(high, FRONT_H * 2), dx = long * kx, dy = long * ky;
         this.quad(g, [[x, front, 0], [x + 16, front, 0], [x + 16 + dx, front + dy, 0], [x + dx, front + dy, 0]]);
         const edge = kx > 0 ? (openRight ? x + 16 : null) : openLeft ? x : null;
         if (edge !== null) this.quad(g, [[edge, front, 0], [edge, back, 0], [edge + dx, back + dy, 0], [edge + dx, front + dy, 0]]);
@@ -1018,13 +1041,13 @@ export class World {
     };
   }
 
-  private shape(r: number, end: number, meets: number): { roof: number; wall: number } {
-    const roof = Math.max(16, (meets - r - WALL) * 16);
-    return { roof, wall: Math.max(WALL_H, (end - r) * 16 - roof) };
+  private shape(r: number, end: number, meets: number, eaves: number | null): { roof: number; wall: number; storeys: number } {
+    const roof = eaves === null ? Math.max(16, (meets - r - WALL) * 16) : Math.max(0, (eaves - r) * 16);
+    return { roof, wall: Math.max(WALL_H, (end - r) * 16 - roof), storeys: eaves === null ? WALL_H : (meets - Math.max(r, eaves)) * 16 };
   }
 
   /** The side of a house, seen when it stands left or right of the middle. */
-  private flank(g: CanvasRenderingContext2D, x: number, front: number, back: number, ridge: (t: number) => number, [r, gr, b]: [number, number, number]): void {
+  private flank(g: CanvasRenderingContext2D, x: number, front: number, back: number, high: number, ridge: (t: number) => number, [r, gr, b]: [number, number, number]): void {
     const { cos, stand } = this.lens, spot = (y: number, z: number): [number, number] => { const [sx, sy, s] = this.at(x, y, 0); return [sx, sy - z * cos * stand * s]; };
     const shape = (points: [number, number][], level: number) => {
       g.fillStyle = `rgb(${Math.round(r * level)}, ${Math.round(gr * level)}, ${Math.round(b * level)})`;
@@ -1036,7 +1059,7 @@ export class World {
     const deep = front + (back - front) * 0.88, steps = [0, 0.2, 0.4, 0.6, 0.8], under = steps.map((t): [number, number] => [front + (deep - front) * t, ridge(t) - 2]);
     under.push([deep, ridge(0.8) - 8]);
     shape([[front, 0], ...under, [deep, 0]], 0.68);
-    shape([[front, FRONT_H - 7], ...under, [deep, ridge(0.8) - 12]], 0.5);
+    shape([[front, high - 7], ...under, [deep, ridge(0.8) - 12]], 0.5);
     for (const z of [8, 16]) shape([[front, z], [front, z + 1], [deep, z + 1], [deep, z]], 0.58);
     shape([[front, 0], [front, 4], [deep, 4], [deep, 0]], 0.46);
   }
@@ -1048,9 +1071,8 @@ export class World {
   }
 
   /** Shades a column of a house where its shape would catch less light, and lights its windows after dark. */
-  private relief(px: Uint32Array, c: number, r: number, end: number, meets: number, originX: number, originY: number, lamp: number): void {
-    const { roof, wall } = this.shape(r, end, meets), top = r * 16, tall = (end - r) * 16;
-    let panes = 0, height = 0;
+  private relief(px: Uint32Array, c: number, r: number, end: number, meets: number, eaves: number | null, originX: number, originY: number, lamp: number): void {
+    const { roof, wall } = this.shape(r, end, meets, eaves), top = r * 16, tall = (end - r) * 16, floors = new Map<number, { panes: number; height: number }>();
     for (let y = 0; y < tall; y++) {
       const down = y - roof, level = down < 0 ? 1.08 - 0.2 * (y / roof) : down < 7 ? 0.76 + down * 0.034 : wall - down < 5 ? 0.84 : 1;
       for (let x = 0; x < 16; x++) {
@@ -1058,14 +1080,16 @@ export class World {
         if (!p) continue;
         let red = p & 255, green = (p >> 8) & 255, blue = (p >> 16) & 255;
         if (down >= 3 && blue > 130 && blue > red * 1.35 && blue > green * 0.9) {
-          panes++;
-          height += wall - down;
+          const up = wall - down, floor = floors.get(up >> 5) ?? { panes: 0, height: 0 };
+          floor.panes++;
+          floor.height += up;
+          floors.set(up >> 5, floor);
           red += (255 - red) * lamp; green += (226 - green) * lamp; blue += (140 - blue) * lamp;
         } else { red *= level; green *= level; blue *= level; }
         px[i] = 0xff000000 | (Math.min(255, blue) << 16) | (Math.min(255, green) << 8) | Math.min(255, red);
       }
     }
-    if (panes > 14) this.glows.push({ x: originX + c * 16 + 8, y: originY + meets * 16, z: raised(height / panes) });
+    for (const { panes, height } of floors.values()) if (panes > 14) this.glows.push({ x: originX + c * 16 + 8, y: originY + meets * 16, z: raised(height / panes) });
   }
 
   /** Light from the windows, added after the night has darkened everything else. */
