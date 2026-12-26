@@ -12,6 +12,7 @@ import { Pack } from './pack';
 import { Roster } from './roster';
 import { Windows } from './windows';
 import { Summary } from './summary';
+import { People } from './people';
 import { type Actor, type MapView, PEOPLE, World } from './world';
 
 /** Redraws the running game's map closer up, with cast shadows and light around the hero. */
@@ -51,6 +52,7 @@ export class DepthView {
   on = true;
   solid3d = true;
   private readonly world = new World();
+  private readonly people = new People();
   private readonly battle: Battle;
   private readonly roster: Roster;
   private readonly pack = new Pack();
@@ -101,7 +103,7 @@ export class DepthView {
   /** True while the 3D view is wanted but the running game has not been found yet. */
   get searching(): boolean { return this.on && !this.hw; }
 
-  reset(): void { this.hw = null; this.world.forget(); this.candidates = []; this.anchor = null; this.nextSearch = 0; }
+  reset(): void { this.hw = null; this.world.forget(); this.people.forget(); this.candidates = []; this.anchor = null; this.nextSearch = 0; }
 
   /** Which hero the game is offering, while Professor Birch asks if you are a boy or a girl. */
   choosing(): Slot | null {
@@ -266,16 +268,20 @@ export class DepthView {
     const colours = this.colours();
     const scroll = () => [this.u16[io + 10] ?? 0, this.u16[io + 11] ?? 0] as const;
     let [sx, sy] = scroll();
-    this.drawGround(colours, dispcnt);
-    // The game runs on its own thread; if it scrolled while we were reading, read again so layers stay in step.
-    if (scroll().join() !== `${sx},${sy}`) { [sx, sy] = scroll(); this.drawGround(colours, dispcnt); }
     const now = performance.now(), { outdoors, light } = this.weather(now);
     const starting = this.callback === BATTLE_STARTING, brightness = this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), lit = brightness > NEARLY_BLACK;
+    const { u8, u16, u32, hw } = this, room = u8[hw.wram + MAP_TYPE] === ROOM, standing = (outdoors || room) && this.solid3d;
+    const look = () => {
+      const map = this.findMap();
+      if (!map || !standing) this.drawGround(colours);
+      return { map, actors: map && standing ? [...this.beyond(colours, map), ...this.actors(colours, false)] : [] };
+    };
+    let { map, actors } = look();
+    // The game runs on its own thread; if it scrolled while we were reading, read again so the ground and the people stay in step.
+    if (scroll().join() !== `${sx},${sy}`) { [sx, sy] = scroll(); ({ map, actors } = look()); }
     if (!starting) this.track(sx, sy);
-    const map = this.findMap();
-    const { u8, u16, u32, hw } = this, room = u8[hw.wram + MAP_TYPE] === ROOM;
-    if (map && (outdoors || room) && this.solid3d) {
-      this.world.render(ctx, { u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, colours, map, this.actors(colours, false), light, room, outdoors ? { water: lit ? this.water : 'calm', lit: brightness, now } : null, outdoors);
+    if (map && standing) {
+      this.world.render(ctx, { u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, colours, map, actors, light, room, outdoors ? { water: lit ? this.water : 'calm', lit: brightness, now } : null, outdoors);
       this.drawLight(ctx, light);
       if (outdoors && lit) this.world.glow(ctx, light.lamp);
       if (outdoors && lit) this.ambience.draw(ctx, now, this.travelled.x, this.travelled.y, light.lamp, light.calm);
@@ -461,11 +467,16 @@ export class DepthView {
     return c ? ((entry >> 12) << 4) | c : 0;
   }
 
-  private drawGround(colours: Uint32Array, dispcnt: number): void {
-    const image = new ImageData(W, GROUND_H), px = new Uint32Array(image.data.buffer), at = (this.hw as Hardware).io >> 1;
-    const layers = [1, 2, 3].filter((b) => dispcnt & (0x100 << b))
+  /** The map's background layers, nearest first. */
+  private layers(): { bg: number; priority: number }[] {
+    const at = (this.hw as Hardware).io >> 1, dispcnt = this.u16[at] ?? 0;
+    return [1, 2, 3].filter((b) => dispcnt & (0x100 << b))
       .map((bg) => ({ bg, priority: (this.u16[at + 4 + bg] ?? 0) & 3 }))
       .sort((a, b) => a.priority - b.priority || a.bg - b.bg);
+  }
+
+  private drawGround(colours: Uint32Array): void {
+    const image = new ImageData(W, GROUND_H), px = new Uint32Array(image.data.buffer), layers = this.layers();
     this.cover.fill(4);
     for (let y = 0; y < GROUND_H; y++) for (let x = 0; x < W; x++) {
       const i = y * W + x;
@@ -527,6 +538,25 @@ export class DepthView {
       found.push({ image, x: x0, y: y0, w, h, shadow: priority === 2 && h === 32 && w <= 32, hero: h === 32 && (c & 0x3ff) === hero?.tile && c >> 12 === hero.bank });
     }
     return found;
+  }
+
+  /** People our wider view shows although the game's own screen does not. */
+  private beyond(colours: Uint32Array, map: MapView): Actor[] {
+    const { u8, u16, u32 } = this, { wram, vram } = this.hw as Hardware, avatar = wram + SPRITES + (u8[wram + AVATAR + 4] ?? 0) * SPRITE_SIZE, bank = (u16[(avatar + 4) >> 1] ?? 0) >> 12;
+    return this.people.beyond({ u8, u16, u32, ...this.hw as Hardware }, map, (a, b) => SIZES[a >> 14]?.[b >> 14]).map(({ x, y, w, h, sprite, image: drawn }) => {
+      const image = new ImageData(64, 64);
+      if (drawn) {
+        for (let k = 0; k < h; k++) image.data.set(drawn.data.subarray(k * w * 4, (k + 1) * w * 4), k * 256);
+        this.follow(image, bank, colours);
+      } else if (sprite) {
+        const px = new Uint32Array(image.data.buffer), { b, c } = sprite;
+        for (let row = 0; row < h; row++) for (let k = 0; k < w; k++) {
+          const sx = b & 0x1000 ? w - 1 - k : k, tile = (c & 0x3ff) + (row >> 3) * (w >> 3) + (sx >> 3), pair = u8[vram + 0x10000 + (tile & 0x3ff) * 32 + (row & 7) * 4 + ((sx & 7) >> 1)] ?? 0, v = sx & 1 ? pair >> 4 : pair & 15;
+          if (v) px[row * 64 + k] = colours[256 + ((c >> 12) << 4) + v] ?? 0;
+        }
+      }
+      return { image, x, y, w, h, shadow: h === 32 && w <= 32 };
+    });
   }
 
   private watchWater(next: Water): void {
@@ -635,6 +665,7 @@ export class DepthView {
     const { oam, vram } = this.hw as Hardware, image = new ImageData(64, 64), px = new Uint32Array(image.data.buffer), from = frame && new Uint32Array(frame.data.buffer), size = PEOPLE * (frame ? HERO_SIZE : 1), now = performance.now();
     // The game's reflection has washed-out colours of its own. The person standing there has the right ones, and the right way round.
     let bank = look >> 12, turned = false;
+    const layers = this.layers();
     for (let n = 0; n < 128; n++) {
       const at = (oam >> 1) + n * 4, a = this.u16[at] ?? 0, b = this.u16[at + 1] ?? 0, c = this.u16[at + 2] ?? 0;
       if ((a & 0x300) === 0 && (c & 0x3ff) === (look & 0x3ff) && ((c >> 10) & 3) !== 3) { bank = c >> 12; turned = (b & 0x1000) !== 0; break; }
@@ -644,7 +675,7 @@ export class DepthView {
       if (v < 0) break;
       for (let x = 0; x < 32; x++) {
         const gx = Math.floor(middle) - 16 + x, gy = top + y + ABOVE, u = Math.floor((x + sway - 15.5) / size + (frame ? 16 : wide / 2));
-        if (u < 0 || u >= (frame ? 32 : wide) || gx < 0 || gx >= W || gy < 0 || gy >= GROUND_H || (this.cover[gy * W + gx] ?? 0) < 3) continue;
+        if (u < 0 || u >= (frame ? 32 : wide) || gx < 0 || gx >= W || gy < 0 || gy >= GROUND_H || (layers.find(({ bg }) => this.pixel(bg, gx, gy - ABOVE))?.priority ?? 4) < 3) continue;
         let colour = 0;
         if (from) colour = from[v * 32 + u] ?? 0;
         else {
