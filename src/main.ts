@@ -36,7 +36,6 @@ let gba: mGBAEmulator | null = null;
 let running = false;
 let paused = false;
 let syncTimer = 0;
-let startedAt = 0;
 let mine = false;
 let restart: (() => Promise<void>) | null = null;
 const look: Look = loadLook();
@@ -150,9 +149,10 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<voi
   const { gamePath, savePath, autosave } = m.filePaths(), found = resume && m.FS.analyzePath(`${autosave}/${name.replace('.gba', '_auto.ss')}`).exists;
   m.setCoreSettings({ restoreAutoSaveStateOnLoad: found });
   const sharedSave = info.code === 'BPEE' && !info.label.endsWith('unmodified') ? `${savePath}/emerald-modded.sav` : undefined;
+  // Browsers pause drawing in a hidden tab, so the cover has to be up before the game's own picture can appear.
+  $('stage').dataset.finding = String(camera.on);
   if (!m.loadGame(`${gamePath}/${name}`, sharedSave)) throw new Error('The emulator could not start that game.');
   running = true;
-  startedAt = performance.now();
   paused = false;
   camera.reset();
   setTimeout(() => camera.reset(), 1500);
@@ -286,10 +286,14 @@ $<HTMLSelectElement>('time').addEventListener('change', (e) => {
   camera.sky.hour = v === 'auto' ? 'auto' : Number(v);
   canvas.focus();
 });
+let lostAt = 0, found = true;
 function drawView(): void {
   view.hidden = !(running && camera.draw());
   // The original picture sits underneath, so keep it covered until the 3D view has found the game.
-  $('stage').dataset.finding = String(running && camera.searching && performance.now() - startedAt < (source ? 60_000 : 8000));
+  const searching = running && camera.searching;
+  if (searching && found) lostAt = performance.now();
+  found = !searching;
+  if (running) $('stage').dataset.finding = String(searching && performance.now() - lostAt < (source ? 60_000 : 8000));
   const choice = running && source ? camera.choosing() : null;
   if (choice && (choice !== look.slot || $('hero').hidden)) {
     look.slot = choice;
