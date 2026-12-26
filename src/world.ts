@@ -5,12 +5,13 @@ import { Arena, type Place, type Terrain } from './arena';
 import { FINE, Meadow } from './meadow';
 import { type Piece, beforeTree, fence, isHedge, shapeOf } from './rails';
 import type { Air, Light } from './sky';
+import { hasForest, isTreetop, layOut, standingHeight, treetops, unsunk } from './treetops';
 
 export interface Memory { u8: Uint8Array; u16: Uint16Array; u32: Uint32Array; wram: number; rom: number; vram: number; stored?: Stored }
 /** Map artwork read from the cartridge, for when the game has replaced it in video memory. */
 interface Stored { place: number; tiles: Uint8Array; colours: Uint32Array }
 export interface MapView { data: number; width: number; height: number; heroX: number; heroY: number; left: number; top: number }
-export interface Actor { image: ImageData; x: number; y: number; w: number; h: number; shadow: boolean; size?: number; behind?: boolean; person?: boolean; hero?: boolean; flat?: boolean }
+export interface Actor { image: ImageData; x: number; y: number; w: number; h: number; shadow: boolean; size?: number; behind?: boolean; person?: boolean; hero?: boolean; flat?: boolean; z?: number }
 
 // Buildings peek in from below before their doors do, so read far enough down to know where each one ends.
 const LEFT = 13, RIGHT = 14, UP = 15, DOWN = 14;
@@ -56,7 +57,7 @@ const STAND = 1.5;
 type Kind = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; // flat, foliage, small object, building, room wall, furniture, empty space outside a room, fence, hedge
 const OBJECT = 2, BUILDING = 3, ROOM_WALL = 4, FURNITURE = 5, VOID = 6, RAIL = 7, RAIL_H = 15, POST_GAP = 8, HEDGE = 8, HEDGE_H = 9, TALLEST_WALL = 3, TOP = 1, SIDE = 2, EVERYWHERE = 24, RARE = 4, HOT_SPRING = 0x28, ESCALATORS = new Set([0x6a, 0x6b]), DARK_CORNER = 24, SLANT = 6;
 const ROOM_LIGHT = { sx: 2, sy: 3, shadow: 0.24 };
-interface Plan { key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; cornered: boolean; lifted: Uint8Array; gym: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; eaves: Int16Array; beneath: Uint16Array; leafy: (id: number) => boolean }
+interface Plan { village: boolean; key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; cornered: boolean; lifted: Uint8Array; gym: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; eaves: Int16Array; beneath: Uint16Array; leafy: (id: number) => boolean }
 interface Item { foot: number; draw: (g: CanvasRenderingContext2D) => void; shade?: (g: CanvasRenderingContext2D) => void; hides?: (x: number, y: number) => boolean; house?: { c: number; from: number; to: number }; body?: () => [number, number] }
 
 interface Artwork { ground: HTMLCanvasElement; solid: HTMLCanvasElement; props: HTMLCanvasElement; dark: HTMLCanvasElement }
@@ -66,6 +67,7 @@ interface Lens { sin: number; cos: number; stand: number; scale: number; x: numb
 
 const lens = (degrees: number, stand: number, scale: number, y: number, distance = DISTANCE): Lens => ({ sin: Math.sin((degrees * Math.PI) / 180), cos: Math.cos((degrees * Math.PI) / 180), stand, scale, x: 480, y, panX: 0, distance });
 const WALKING = lens(54, STAND, SCALE, 350), STROLLING = lens(46, 1.34, 4.7, 372, 310);
+const WOOD = 0xa6, OBJECTS = 0x37350, OBJECT_SIZE = 0x24, OBJECT_COUNT = 16, PLAYER = 0x10000, ALOFT = 4;
 const SHADE = 4, HAZE = 0.32;
 const PRIMARY_COLOURS = 6 * 16, MAP_COLOURS = 13 * 16;
 /** The console's own compression: a run of literal bytes and copies of earlier ones. */
@@ -100,6 +102,7 @@ export class World {
   private turfKey = '';
   private glows: Glow[] = [];
   private readonly indexes = new Map<number, Uint16Array>();
+  private readonly clear = new Map<number, boolean>();
   private indexed = 0;
   private readonly veil = canvas(960, 640);
   private hiddenAt = 0;
@@ -148,6 +151,19 @@ export class World {
     return drawn;
   }
 
+  /** True when a small tree is painted over ground of its own, not over more trees. */
+  private standsClear(id: number): boolean {
+    const known = this.clear.get(id);
+    if (known !== undefined) return known;
+    const above = new Uint32Array(TW * 16), below = new Uint32Array(TW * 16), leaves = new Set<number>();
+    let clear = this.square(id, 1, above, 0, 0) > 0;
+    this.square(id, 0, below, 0, 0);
+    for (const c of above) if (c) leaves.add(c);
+    clear &&= below.filter((c) => leaves.has(c)).length < 24;
+    this.clear.set(id, clear);
+    return clear;
+  }
+
   /** The colour numbers of a whole square, which stay the same while the game fades. */
   private numbers = (id: number): Uint16Array => {
     const known = this.indexes.get(id);
@@ -176,7 +192,7 @@ export class World {
   /** Sorts the whole map once, so nothing changes shape as it scrolls into view. */
   private survey(map: MapView, room: boolean): Plan {
     let sum = 0;
-    for (let i = 0; i < map.width * map.height; i += 3) sum = (sum * 31 + (this.m.u16[(this.m.wram + map.data + i * 2) >> 1] ?? 0)) | 0;
+    for (let i = 0; i < map.width * map.height; i += 3) { const v = this.m.u16[(this.m.wram + map.data + i * 2) >> 1] ?? 0; sum = (sum * 31 + (this.plan?.village ? unsunk(v & 0x3ff) : v)) | 0; }
     const key = `${this.m.u32[(this.m.wram + MAP_HEADER) >> 2]}:${sum}`;
     const now = performance.now();
     if (this.arrived.key !== key) this.arrived = { key, at: now };
@@ -185,10 +201,16 @@ export class World {
     const shown = this.colours;
     this.colours = this.unfaded();
     this.pieces.clear();
+    this.indexes.clear();
+    this.clear.clear();
+    this.meadow.forgetSaplings();
     this.plan = { ...this.sort(map, room, key), settled: now - this.arrived.at > SETTLE_MS };
     this.colours = shown;
     return this.plan;
   }
+
+  private sapling(id: number): boolean { return this.meadow.isSapling(id, this.numbers) || (id >= 512 && hasForest(this.tileset(id).set - this.m.rom, id)); }
+  private treetop(id: number): boolean { return id >= 512 && isTreetop(this.tileset(id).set - this.m.rom, id); }
 
   /** Drops everything worked out from the last game's memory. */
   forget(): void { this.pieces.clear(); this.plan = null; this.place = null; this.arrived = { key: '', at: 0 }; }
@@ -205,6 +227,7 @@ export class World {
 
   private sort(map: MapView, room: boolean, key: string): Omit<Plan, 'settled'> {
     const { width: w, height: h } = map, kind = new Uint8Array(w * h), solid = new Uint8Array(w * h), door = new Uint8Array(w * h), walkable = new Map<number, number>(), waters = new Map<number, number>();
+    let village = false;
     const green = new Map<number, boolean>(), scratch = new Uint32Array(TW * 16);
     const leafy = (id: number) => {
       const known = green.get(id);
@@ -218,13 +241,16 @@ export class World {
       green.set(id, is);
       return is;
     };
-    if (room) return { key, leafy, gym: new Uint8Array(w * h), afloat: new Uint8Array(w * h), sea: 0, lawn: 0, front: new Int16Array(w * h), eaves: new Int16Array(w * h), beneath: new Uint16Array(w * h), ...this.surveyRoom(map) };
+    if (room) return { village: false, key, leafy, gym: new Uint8Array(w * h), afloat: new Uint8Array(w * h), sea: 0, lawn: 0, front: new Int16Array(w * h), eaves: new Int16Array(w * h), beneath: new Uint16Array(w * h), ...this.surveyRoom(map) };
     for (let i = 0; i < w * h; i++) {
-      const v = this.cell(map, i % w, Math.floor(i / w)), id = v & 0x3ff, b = this.behaviour(id);
+      const v = this.cell(map, i % w, Math.floor(i / w)), id = v & 0x3ff, b = this.behaviour(id), sapling = this.sapling(id);
+      // Worked out now, while the map has its unfaded colours.
+      if (sapling) this.standsClear(id);
+      if (this.treetop(id)) { village = true; continue; }
       door[i] = DOORS.has(b) ? 1 : 0;
       solid[i] = door[i] || (v & 0xc00 && !(b >= 0x38 && b <= 0x3f)) || (id === DOOR_TOP && this.tileset(id).set - this.m.rom === DOOR_TOPS) ? 1 : 0;
       if (!solid[i]) { const seen = WATER.has(b) ? waters : walkable; seen.set(id, (seen.get(id) ?? 0) + 1); }
-      else kind[i] = !door[i] && leafy(id) && !isRock(id) ? 1 : 0;
+      else kind[i] = !door[i] && (sapling || (leafy(id) && !isRock(id))) ? 1 : 0;
     }
     for (let i = 0; i < w * h; i++) {
       const id = this.cell(map, i % w, Math.floor(i / w)) & 0x3ff;
@@ -350,9 +376,9 @@ export class World {
       const id = this.cell(map, i % w, Math.floor(i / w)) & 0x3ff;
       if (!solid[i] && kind[i + w] === BUILDING && this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0) kind[i] = BUILDING;
       // Lamp heads and tall signs overhang the square behind them.
-      if (!solid[i] && kind[i] === 0 && kind[i + w] === OBJECT && solid[i + w] && !this.meadow.isFlower(id) && this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0) kind[i] = OBJECT;
+      if (!solid[i] && !this.treetop(id) && kind[i] === 0 && kind[i + w] === OBJECT && solid[i + w] && !this.meadow.isFlower(id) && this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0) kind[i] = OBJECT;
     }
-    return { key, kind, floor, leafy, wall: 0, cornered: false, lifted: new Uint8Array(w * h), gym, afloat, sea, lawn, front: this.fronts(kind, w, h), eaves: this.eaves(w, h), beneath: new Uint16Array(w * h) };
+    return { village, key, kind, floor, leafy, wall: 0, cornered: false, lifted: new Uint8Array(w * h), gym, afloat, sea, lawn, front: this.fronts(kind, w, h), eaves: this.eaves(w, h), beneath: new Uint16Array(w * h) };
   }
 
   /** Short steps in a tall cliff lie with the rest of it. Stood up on their own they would look like boxes. */
@@ -506,10 +532,25 @@ export class World {
     this.colours = colours;
     this.lens = soft ? STROLLING : WALKING;
     const light = room ? { ...sun, ...ROOM_LIGHT } : sun;
-    this.paint(g, this.build(this.art, map, light, room, soft), actors, light, sea && (() => {
+    const scene = this.build(this.art, map, light, room, soft), climbed = soft && this.plan?.village ? this.climb(map, actors) : actors, high = climbed.find((a) => a.hero)?.z ?? 0;
+    // The camera climbs with the hero, so the deck underfoot stays where the ground was.
+    if (high) this.lens = { ...this.lens, y: this.lens.y + high * this.lens.cos * this.lens.stand * this.lens.scale };
+    this.paint(g, scene, climbed, light, sea && (() => {
       if (sea.water !== 'calm') this.whitecaps(g, map, sea.water, sea.now);
       this.falls(g, memory, colours, map, (x, y) => this.at(x - 120, y - 88, 0), sea.lit, sea.now);
     }));
+  }
+
+  /** Lifts everyone who is on a deck, a bridge or a ladder. */
+  private climb(map: MapView, actors: Actor[]): Actor[] {
+    const { u8, u32, wram } = this.m, set = this.tileset(512).set - this.m.rom;
+    let aloft = false;
+    for (let n = 0, at = wram + OBJECTS; n < OBJECT_COUNT; n++, at += OBJECT_SIZE) if ((u32[at >> 2] ?? 0) & PLAYER) aloft = (u8[at + 11] ?? 0) >> 4 === ALOFT;
+    return actors.map((a) => {
+      const x = Math.floor((a.x + a.w / 2 - map.left) / 16), down = a.y + a.h - 1 - map.top, y = Math.floor(down / 16);
+      const z = standingHeight(set, this.cell(map, map.heroX + BORDER + x, map.heroY + BORDER + y) & 0x3ff, down + 1 - y * 16, aloft && a.hero === true);
+      return z ? { ...a, z } : a;
+    });
   }
 
   isWater(memory: Memory, map: MapView, x: number, y: number): boolean {
@@ -704,12 +745,14 @@ export class World {
         continue;
       }
       if (kind === RAIL || kind === HEDGE) { this.square(kind === HEDGE && beforeTree(id) ? plan.lawn : id, 0, flatPx, x, y, bare); this.square(id, 1, upPx, x, y); continue; }
-      const planted = soft && kind === 1 && this.meadow.isTreePart(id), fallen = soft && kind === 1 && this.meadow.isLedge(id);
-      if (soft && !kind && this.meadow.isPlain(id, this.numbers)) continue;
+      const sapling = soft && kind < OBJECT && this.sapling(id), planted = sapling || (soft && kind === 1 && this.meadow.isTreePart(id)), fallen = soft && kind === 1 && this.meadow.isLedge(id);
+      if (soft && this.treetop(id)) continue;
+      if (sapling && this.standsClear(id)) { this.square(id, 0, flatPx, x, y, bare); continue; }
+      if (soft && !kind && (sapling || this.meadow.isPlain(id, this.numbers))) continue;
       if (soft && !kind && this.meadow.isFlower(id)) { this.square(id, 0, upPx, x, y, bare); this.square(id, 1, upPx, x, y, bare); continue; }
       if (!kind || fallen) { this.square(id, 0, flatPx, x, y, bare); this.square(id, 1, flatPx, x, y, bare); continue; }
       const out = kind === FURNITURE ? propPx : upPx;
-      const cut = soft ? this.meadow.trim : undefined, raised = planted ? 0 : this.square(id, 1, out, x, y, cut), overhang = kind === OBJECT && !(v & 0xc00), whole = !overhang && (kind === ROOM_WALL || raised < 48 || (kind === BUILDING && (v & 0xc00) !== 0));
+      const cut = !soft ? undefined : kind === 1 ? this.meadow.mint : this.meadow.trim, raised = planted ? 0 : this.square(id, 1, out, x, y, cut), overhang = kind === OBJECT && !(v & 0xc00), whole = !overhang && (kind === ROOM_WALL || raised < 48 || (kind === BUILDING && (v & 0xc00) !== 0));
       // Furniture stands on the rug or boards drawn beneath it, so keep those on the floor.
       const wet = inside(firstX + c, firstY + r) && plan.afloat[(firstY + r) * map.width + firstX + c] === 1, under = overhang || (kind === FURNITURE && !whole) ? id : wet ? plan.sea : soft ? this.beneath(map, plan, firstX + c, firstY + r) : kind === 1 ? plan.lawn : plan.floor;
       this.square(under, 0, flatPx, x, y, bare);
@@ -717,7 +760,9 @@ export class World {
       if (planted) continue;
       if (whole) { this.square(id, 0, out, x, y, cut); this.square(id, 1, out, x, y, cut); }
     }
-    const originX = map.left - 120 - LEFT * 16, originY = map.top - 88 - UP * 16;
+    const originX = map.left - 120 - LEFT * 16, originY = map.top - 88 - UP * 16, idAt = (c: number, r: number) => this.cell(map, firstX + c, firstY + r) & 0x3ff, hung = (c: number, r: number) => { const id = idAt(c, r); return this.treetop(id) ? id : 0; };
+    const village = soft && plan.village;
+    if (village) layOut(hung, COLS, ROWS, (id, layer, x, y) => { if (id) this.square(id, layer, propPx, x, y); }, (x, y, wide) => { if (y >= 0) propPx.fill(0, y * TW + Math.max(0, x), y * TW + Math.min(TW, x + wide)); });
     const frontOf = (c: number, r: number, end: number) => Math.min(end, Math.max(r + 1, (plan.front[(firstY + end - 1) * map.width + firstX + c] ?? 0) - firstY || end));
     const eavesOf = (c: number, r: number, end: number) => { const row = plan.eaves[(firstY + Math.min(end - 1, r + 1)) * map.width + firstX + c] ?? 0; return row ? row - firstY : null; };
     const liftOf = (c: number, end: number) => (plan.gym[(firstY + end - 1) * map.width + firstX + c] ? GYM_LIFT : 1);
@@ -766,7 +811,7 @@ export class World {
       else for (let bottom = kind === 1 ? this.treeBase(map, plan, firstX + c, firstY + end) - firstY : end; bottom > r; bottom -= kind === OBJECT ? end - r : 2) {
         const top = Math.max(0, r, kind === OBJECT ? r : bottom - 2);
         if (top >= ROWS) continue;
-        if (soft && kind === 1 && Array.from({ length: Math.min(ROWS, bottom) - top }, (_, k) => this.cell(map, firstX + c, firstY + top + k) & 0x3ff).every((id) => this.meadow.isTreePart(id) || this.meadow.isLedge(id))) continue;
+        if (soft && kind === 1 && Array.from({ length: Math.min(ROWS, bottom) - top }, (_, k) => this.cell(map, firstX + c, firstY + top + k) & 0x3ff).every((id) => this.sapling(id) || this.meadow.isTreePart(id) || this.meadow.isLedge(id))) continue;
         const card = this.card(art.solid, art.dark, c * 16, top * 16, 16, (bottom - top) * 16, x, originY + bottom * 16, kx, ky);
         const swimming = soft && inside(firstX + c, firstY + bottom - 1) && plan.afloat[(firstY + bottom - 1) * map.width + firstX + c] === 1;
         items.push(swimming ? { foot: card.foot, draw: card.draw } : kind === 1 ? { ...card, shade: (s) => this.canopy(s, x + 8, originY + bottom * 16, kx, ky) } : card);
@@ -777,7 +822,11 @@ export class World {
       if (!plan.cornered) items.push(this.sideWalls(kindAt, originX, originY, plan.wall * 16, upPx));
       items.push(...this.furniture(art.props, (c, r) => liftedAt(c, r) > 0 || stands(c, r), stands, (c, r) => liftedAt(c, r) === SIDE && !this.overhead(this.cell(map, firstX + c, firstY + r) & 0x3ff), originX, originY));
     }
-    if (soft) items.push(...this.plants(art.solid, map, firstX, firstY, originX, originY, kx, ky));
+    if (village) {
+      const wood = this.colours[WOOD] ?? 0, tone = `rgb(${wood & 255}, ${(wood >> 8) & 255}, ${(wood >> 16) & 255})`;
+      items.push(...treetops(hung, COLS, ROWS, originX, originY, kx, ky, tone, { at: (x, y, z) => this.at(x, y, z), rows: (g, u, v, w, n, x, place) => this.rows(g, art.props, u, v, w, n, x, place), quad: (g, points) => this.quad(g, points) }));
+    }
+    if (soft) items.push(...this.plants(art.solid, map, (c, r) => kindAt(c, r) === 1, firstX, firstY, originX, originY, kx, ky));
     return { soft, room, art, items, originX, originY };
   }
 
@@ -809,7 +858,7 @@ export class World {
     for (let reach = 1; reach <= 3 && !votes.size; reach++) for (let j = y - reach; j <= y + reach; j++) for (let i = x - reach; i <= x + reach; i++) {
       if (i < 0 || j < 0 || i >= map.width || j >= map.height || plan.kind[j * map.width + i]) continue;
       const v = this.cell(map, i, j), id = v & 0x3ff, b = this.behaviour(id);
-      if (v & 0xc00 || WATER.has(b)) continue;
+      if (v & 0xc00 || WATER.has(b) || this.treetop(id)) continue;
       const own = this.meadow.isTuft(id) || this.meadow.isFlower(id) ? plan.lawn : id;
       votes.set(own, (votes.get(own) ?? 0) + 1);
     }
@@ -818,13 +867,15 @@ export class World {
     return found;
   }
 
-  private plants(art: HTMLCanvasElement, map: MapView, firstX: number, firstY: number, originX: number, originY: number, kx: number, ky: number): Item[] {
-    const items: Item[] = [], { tree, tuft } = this.meadow, now = performance.now() / 1000, idAt = (c: number, r: number) => this.cell(map, firstX + c, firstY + r) & 0x3ff;
+  private plants(art: HTMLCanvasElement, map: MapView, wooded: (c: number, r: number) => boolean, firstX: number, firstY: number, originX: number, originY: number, kx: number, ky: number): Item[] {
+    const items: Item[] = [], { tree, tuft, sapling } = this.meadow, now = performance.now() / 1000, idAt = (c: number, r: number) => this.cell(map, firstX + c, firstY + r) & 0x3ff;
     for (let r = 0; r < ROWS; r++) for (let c = -1; c <= COLS; c++) {
       const id = idAt(c, r), root = tree && this.meadow.rooted(id, idAt(c - 1, r), idAt(c, r + 1)), x = originX + c * 16, y = originY + r * 16, wind = Math.sin(now * 1.3 + (firstX + c) * 0.9 + (firstY + r) * 0.6);
       if (tree && root) {
         const middle = x + root.middle * 16, ground = y + root.foot * 16 - 1;
         items.push({ foot: y + 15, draw: (g) => this.billboard(g, tree.image, middle, ground, tree.w, tree.h, wind * 0.012), shade: (g) => this.pool(g, middle + kx * 9, ground - 3 + ky * 8, 17, 11) });
+      } else if (sapling && this.sapling(id) && (wooded(c, r) || this.treetop(id) || !(this.sapling(idAt(c, r + 1)) && wooded(c, r + 1)))) {
+        items.push({ foot: y + 16, draw: (g) => this.billboard(g, sapling.image, x + 8, y + 15, sapling.w, sapling.h, wind * 0.015), shade: (g) => this.pool(g, x + 8 + kx * 5, y + 12 + ky * 4, 10, 7) });
       } else if (tuft && this.meadow.isTuft(id)) {
         items.push({ foot: y + 15, draw: (g) => this.billboard(g, tuft.image, x + 8, y + 15, tuft.w + 1, tuft.h, wind * 0.07), shade: (g) => this.pool(g, x + 8, y + 13, 7, 4) });
       } else if (c >= 0 && this.meadow.isFlower(id)) {
@@ -1231,7 +1282,16 @@ export class World {
     this.rows(g, this.sprite, 0, 0, w, h, x - 120, (i) => [0, y - 88 + i, 0]);
   }
 
-  private actor({ image, x, y, w, h, shadow, size = 1, behind, hero }: Actor, kx: number, ky: number): Item {
+  /** A small shadow on the boards. The big soft one falls on the ground, far below. */
+  private footprint(g: CanvasRenderingContext2D, x: number, foot: number, up: number): void {
+    const [cx, cy, s] = this.at(x, foot - 2, up);
+    g.fillStyle = 'rgba(11, 18, 48, 0.3)';
+    g.beginPath();
+    g.ellipse(cx, cy, 6 * s, 2.5 * s, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  private actor({ image, x, y, w, h, shadow, size = 1, behind, hero, z: up = 0 }: Actor, kx: number, ky: number): Item {
     const foot = y + h - 88, left = x - 120, paint = (g: CanvasRenderingContext2D, dark: boolean) => {
       const s = this.sprite.getContext('2d');
       if (!s) return;
@@ -1247,11 +1307,11 @@ export class World {
         g.beginPath();
         g.ellipse(cx, cy, 6 * z, 2.5 * z, 0, 0, Math.PI * 2);
         g.fill();
-      } else this.rows(g, this.sprite, 0, 0, w, h, left, (i) => [0, foot, h - i]);
+      } else this.rows(g, this.sprite, 0, 0, w, h, left, (i) => [0, foot, up + h - i]);
     };
     const sized = (g: CanvasRenderingContext2D, dark: boolean) => {
       if (size === 1) { paint(g, dark); return; }
-      const [cx, cy] = this.at(left + w / 2, foot, 0);
+      const [cx, cy] = this.at(left + w / 2, foot, dark ? 0 : up);
       g.save();
       g.translate(cx, cy);
       g.scale(size, size);
@@ -1259,6 +1319,6 @@ export class World {
       paint(g, dark);
       g.restore();
     };
-    return { ...(hero ? { body: (): [number, number] => { const [cx, cy, s] = this.at(left + w / 2, foot, 0); return [cx, cy - 8 * s]; } } : {}), foot: foot + (behind ? -24 : 0.5), draw: (g) => sized(g, false), ...(shadow ? { shade: (g: CanvasRenderingContext2D) => sized(g, true) } : {}) };
+    return { ...(hero ? { body: (): [number, number] => { const [cx, cy, s] = this.at(left + w / 2, foot, up); return [cx, cy - 8 * s]; } } : {}), foot: foot + (behind ? -24 : up ? 1.7 : 0.5), draw: (g) => { if (up) this.footprint(g, left + w / 2, foot, up); sized(g, false); }, ...(shadow && !up ? { shade: (g: CanvasRenderingContext2D) => sized(g, true) } : {}) };
   }
 }

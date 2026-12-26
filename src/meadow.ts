@@ -10,6 +10,8 @@ const TREE_LEFT = new Set([476, 484, 486]), TREE_RIGHT = new Set([477, 485, 487]
 const TIPS = new Set([462, 463]), EDGES = [464, 465, 466, 472, 474, 480, 481, 482], FLOWERS = new Set([4]), TUFTS = new Set([13, 454, 455]), LEDGE_ENDS = new Set([110]);
 // Numbers from 512 up mean something else in every area: these are grass around Littleroot but open sea on Route 124.
 const LITTLEROOT_SET = 0x3df71c, LITTLEROOT_EDGE = 519, LITTLEROOT_TIP = 632;
+/** The small forest tree: its leaves over open ground, its leaves over more trees, and the square with its stump. */
+const LEAVES = 0x00e, DEEP_LEAVES = 0x0c6, STUMP = 0x017, SAPLING_W = 19, SAPLING_H = 25, ALIKE = 0.9;
 const TIP_ROWS = 5, TREE_HEIGHT = 0.86, SPECK = 40, SAND: Colour = [222, 200, 150], HIDDEN = -1;
 
 const canvas = (width: number, height: number) => Object.assign(document.createElement('canvas'), { width, height });
@@ -57,15 +59,21 @@ interface Standing { image: HTMLCanvasElement; w: number; h: number }
 export class Meadow {
   /** Colours that belong to the ground, so pictures standing on it can leave them out. */
   readonly ground = new Uint8Array(512);
+  /** Only the lawn's colours. The path has specks of leaf green in it, which plants need to keep. */
+  readonly mint = new Uint8Array(512);
   /** The same, with the dotted line the game draws between grass and path. */
   readonly trim = new Uint8Array(512);
   tree: Standing | null = null;
   tuft: Standing | null = null;
+  sapling: Standing | null = null;
   private signature = 0;
   private base = 0;
   private littleroot = false;
   private readonly material = new Int8Array(512);
   private readonly plain = new Map<number, boolean>();
+  private readonly saplings = new Map<number, boolean>();
+  /** Where the pictures of the small tree have leaves or bark, and in which colour. */
+  private likenesses: [number, number][][] = [];
   private readonly squares = new Map<string, HTMLCanvasElement>();
   private lawn: Paints = new Uint32Array(0);
   private path: Paints = new Uint32Array(0);
@@ -85,6 +93,8 @@ export class Meadow {
     const lawn = count(LAWN), path = count(PATH), most = (n: Map<number, number>) => [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0;
     this.plain.clear();
     for (const c of [...lawn.keys(), ...path.keys()]) this.ground[c] = 1;
+    this.mint.fill(0);
+    for (const c of lawn.keys()) this.mint[c] = 1;
     this.base = most(lawn);
     this.material[this.base] = 0;
     this.material[most(path)] = 1;
@@ -92,6 +102,7 @@ export class Meadow {
     for (const id of this.littleroot ? [...EDGES, LITTLEROOT_EDGE] : EDGES) for (const c of square(id)) this.trim[c] = 1;
     this.weave(split(colours[this.base] ?? 0), split(colours[most(path)] ?? 0));
     this.tree = this.stand([[TIP[0] ?? 0, TIP[1] ?? 0], [CROWN[0] ?? 0, CROWN[1] ?? 0], [TRUNK[0] ?? 0, TRUNK[1] ?? 0]], 16 - TIP_ROWS, square, colours, true);
+    this.sapling = { ...this.stand([[LEAVES], [STUMP]], 0, square, colours, true), w: SAPLING_W, h: SAPLING_H };
     this.tuft = this.stand([[TUFT]], 0, square, colours, false);
   }
 
@@ -106,6 +117,19 @@ export class Meadow {
     if (CROWN_RIGHT.has(id)) return TREE_RIGHT.has(below) || CROWN_LEFT.has(left) ? null : { middle: 0, foot: 2 };
     return null;
   }
+  /** Maps have dozens of copies of the small forest tree, each in front of different ground, so it is known by its own pixels. */
+  isSapling(id: number, square: Square): boolean {
+    const known = this.saplings.get(id);
+    if (known !== undefined) return known;
+    if (!this.likenesses.length) {
+      const ground = new Set([...square(LAWN), ...square(PATH), 0]);
+      this.likenesses = [LEAVES, DEEP_LEAVES, STUMP].map((like) => [...square(like)].map((c, at): [number, number] => [at, c]).filter(([, c]) => !ground.has(c)));
+    }
+    const px = square(id), is = this.likenesses.some((own) => own.length > 0 && own.filter(([at, c]) => px[at] === c).length >= own.length * ALIKE);
+    this.saplings.set(id, is);
+    return is;
+  }
+  forgetSaplings(): void { this.saplings.clear(); this.likenesses = []; }
   isTreePart(id: number): boolean { return TREE_LEFT.has(id) || TREE_RIGHT.has(id) || CROWN_LEFT.has(id) || CROWN_RIGHT.has(id); }
   isTuft(id: number): boolean { return TUFTS.has(id); }
   isFlower(id: number): boolean { return FLOWERS.has(id); }

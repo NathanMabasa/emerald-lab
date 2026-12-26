@@ -490,7 +490,7 @@ export class DepthView {
   }
 
   private actors(colours: Uint32Array, masked: boolean): Actor[] {
-    const { oam, vram } = this.hw as Hardware, found: Actor[] = [], hero = this.black.ready ? this.heroNow() : null, black = this.look.art === 'black', surfer = hero?.gait === 'swim' ? this.ride() : null;
+    const { oam, vram } = this.hw as Hardware, found: Actor[] = [], me = this.heroNow(), hero = this.black.ready ? me : null, black = this.look.art === 'black', surfer = hero?.gait === 'swim' ? this.ride() : null;
     for (let n = 127; n >= 0; n--) {
       const at = (oam >> 1) + n * 4, a = this.u16[at] ?? 0, b = this.u16[at + 1] ?? 0, c = this.u16[at + 2] ?? 0;
       if ((a & 0x300) === 0x200 || a & 0x2000 || (a & 0xc00) === 0x800) continue;
@@ -535,7 +535,7 @@ export class DepthView {
         const v = sx & 1 ? pair >> 4 : pair & 15;
         if (v) px[y * 64 + x] = colours[256 + ((c >> 12) << 4) + v] ?? 0;
       }
-      found.push({ image, x: x0, y: y0, w, h, shadow: priority === 2 && h === 32 && w <= 32, hero: h === 32 && (c & 0x3ff) === hero?.tile && c >> 12 === hero.bank });
+      found.push({ image, x: x0, y: y0, w, h, shadow: priority === 2 && h === 32 && w <= 32, hero: h === 32 && (c & 0x3ff) === me?.tile && c >> 12 === me.bank });
     }
     return found;
   }
