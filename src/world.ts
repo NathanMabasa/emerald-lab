@@ -2,7 +2,7 @@
 import { type Place as Spot, drawFall } from './falls';
 import type { Water } from './surf';
 import { Arena, type Place, type Terrain } from './arena';
-import { FINE, Meadow } from './meadow';
+import { FINE, Meadow, isHighlandTree } from './meadow';
 import { type Piece, beforeTree, fence, isHedge, shapeOf } from './rails';
 import type { Air, Light } from './sky';
 import { hasForest, isTreetop, layOut, standingHeight, treetops, unsunk } from './treetops';
@@ -46,6 +46,8 @@ const WALL = 2, WALL_H = WALL * 16, TALLEST_BUILDING = 9;
 // The tilted camera squashes the floor, so people at full height would hide whoever stands one step behind them.
 export const PEOPLE = 0.86;
 const FRONT_H = WALL_H * 1.2, PERSON_H = 32, SEE_THROUGH = 0.36, CLEARING = 180;
+/** The tiles with a round tree's tip, by the quarter of a square they fill. Every outdoor map uses the same two. */
+const TREE_TIP = [0, 0, 0x20cd, 0x20cc].map((tile) => tile || -1);
 /** Towns draw parts of their gym with their own squares, but all eight share this door. A gym's wide flat roof needs a taller front than a house to look its size. */
 const GYM_DOOR = 0x1cd, LOCKED_GYM = 0x250, SOOTOPOLIS_SET = 0x3df83c, GYM_LIFT = 1.4, STANDING = new Set([0x003, 0x130, 0x131]), STEP = 3, GYM_ROOF = 48;
 const CLIFF = [0x064, 0x0a3] as const, isRock = (id: number) => id >= CLIFF[0] && id <= CLIFF[1];
@@ -140,7 +142,9 @@ export class World {
     const table = (u32[(set + 12) >> 2] ?? 0) - 0x08000000 + rom + index * 16 + layer * 8;
     let drawn = 0;
     for (let q = 0; q < 4; q++) {
-      const entry = u16[(table + q * 2) >> 1] ?? 0, tile = first + (entry & 0x3ff) * 32, bank = (entry >> 12) << 4;
+      const entry = u16[(table + q * 2) >> 1] ?? 0;
+      if (this.tipless && layer && entry === TREE_TIP[q]) continue;
+      const tile = first + (entry & 0x3ff) * 32, bank = (entry >> 12) << 4;
       for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
         const tx = entry & 0x400 ? 7 - x : x, ty = entry & 0x800 ? 7 - y : y, pair = art[tile + ty * 4 + (tx >> 1)] ?? 0, c = tx & 1 ? pair >> 4 : pair & 15;
         if (!c || without?.[bank | c]) continue;
@@ -150,6 +154,9 @@ export class World {
     }
     return drawn;
   }
+
+  /** Set while drawing trees whole, so the squares behind them leave out the tips painted over them. */
+  private tipless = false;
 
   /** True when a small tree is painted over ground of its own, not over more trees. */
   private standsClear(id: number): boolean {
@@ -250,7 +257,7 @@ export class World {
       door[i] = DOORS.has(b) ? 1 : 0;
       solid[i] = door[i] || (v & 0xc00 && !(b >= 0x38 && b <= 0x3f)) || (id === DOOR_TOP && this.tileset(id).set - this.m.rom === DOOR_TOPS) ? 1 : 0;
       if (!solid[i]) { const seen = WATER.has(b) ? waters : walkable; seen.set(id, (seen.get(id) ?? 0) + 1); }
-      else kind[i] = !door[i] && (sapling || (leafy(id) && !isRock(id))) ? 1 : 0;
+      else kind[i] = !door[i] && (sapling || isHighlandTree(this.tileset(id).set - this.m.rom, id) || (leafy(id) && !isRock(id))) ? 1 : 0;
     }
     for (let i = 0; i < w * h; i++) {
       const id = this.cell(map, i % w, Math.floor(i / w)) & 0x3ff;
@@ -733,6 +740,7 @@ export class World {
     };
     const liftedAt = (c: number, r: number) => (inside(firstX + c, firstY + r) ? plan.lifted[(firstY + r) * map.width + firstX + c] ?? 0 : 0);
     const stands = (c: number, r: number) => kindAt(c, r) === FURNITURE || liftedAt(c, r) === SIDE;
+    this.tipless = soft;
     const sheets = [0, 1, 2].map(() => new ImageData(TW, TH)) as [ImageData, ImageData, ImageData];
     const [flatPx, upPx, propPx] = sheets.map((i) => new Uint32Array(i.data.buffer)) as [Uint32Array, Uint32Array, Uint32Array];
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
@@ -754,7 +762,7 @@ export class World {
       const out = kind === FURNITURE ? propPx : upPx;
       const cut = !soft ? undefined : kind === 1 ? this.meadow.mint : this.meadow.trim, raised = planted ? 0 : this.square(id, 1, out, x, y, cut), overhang = kind === OBJECT && !(v & 0xc00), whole = !overhang && (kind === ROOM_WALL || raised < 48 || (kind === BUILDING && (v & 0xc00) !== 0));
       // Furniture stands on the rug or boards drawn beneath it, so keep those on the floor.
-      const wet = inside(firstX + c, firstY + r) && plan.afloat[(firstY + r) * map.width + firstX + c] === 1, under = overhang || (kind === FURNITURE && !whole) ? id : wet ? plan.sea : soft ? this.beneath(map, plan, firstX + c, firstY + r) : kind === 1 ? plan.lawn : plan.floor;
+      const wet = inside(firstX + c, firstY + r) && plan.afloat[(firstY + r) * map.width + firstX + c] === 1, under = overhang || (kind === FURNITURE && !whole) ? id : wet ? plan.sea : soft ? (planted && this.meadow.behindTree(id)) || this.beneath(map, plan, firstX + c, firstY + r) : kind === 1 ? plan.lawn : plan.floor;
       this.square(under, 0, flatPx, x, y, bare);
       if (under !== id) this.square(under, 1, flatPx, x, y, bare);
       if (planted) continue;
@@ -774,6 +782,7 @@ export class World {
       this.relief(upPx, c, r, end, frontOf(c, r, end), eavesOf(c, r, end), originX, originY, light.lamp, liftOf(c, end));
       r = end - 1;
     }
+    this.tipless = false;
     [art.ground, art.solid, art.props].forEach((to, i) => to.getContext('2d')?.putImageData(sheets[i] as ImageData, 0, 0));
     this.silhouette(art.solid, art.dark);
 

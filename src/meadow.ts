@@ -6,7 +6,12 @@ type Colour = [number, number, number];
 export const FINE = 3;
 const LAWN = 1, PATH = 473, REACH = 7, REPEAT = 4, SMOOTH = 4;
 // Emerald's shared outdoor tile set. Every town and route uses these numbers for the same pictures.
-const TREE_LEFT = new Set([476, 484, 486]), TREE_RIGHT = new Set([477, 485, 487]), CROWN_LEFT = new Set([468, 470]), CROWN_RIGHT = new Set([469, 471]), TIP = [462, 463], CROWN = [468, 469], TRUNK = [484, 485], TUFT = 13;
+const TREE_LEFT = new Set([476, 484, 486, 499]), TREE_RIGHT = new Set([477, 485, 487, 498]), CROWN_LEFT = new Set([468, 470, 508]), CROWN_RIGHT = new Set([469, 471, 509]), TIP = [462, 463], CROWN = [468, 469], TRUNK = [484, 485], TUFT = 13;
+/** Jagged Pass has its own copy of the round tree. */
+const LAVARIDGE_SET = 0x3df794, HIGHLAND = new Map([[728, 468], [729, 469], [738, 484], [739, 485], [726, 499], [727, 498]]);
+export const isHighlandTree = (artwork: number, id: number) => artwork === LAVARIDGE_SET && HIGHLAND.has(id);
+/** Trees right below a ledge or a pond, whose squares have the bank painted behind them. */
+const BANKED = new Set([508, 509]), BANK = 2;
 const TIPS = new Set([462, 463]), EDGES = [464, 465, 466, 472, 474, 480, 481, 482], FLOWERS = new Set([4]), TUFTS = new Set([13, 454, 455]), LEDGE_ENDS = new Set([110]);
 // Numbers from 512 up mean something else in every area: these are grass around Littleroot but open sea on Route 124.
 const LITTLEROOT_SET = 0x3df71c, LITTLEROOT_EDGE = 519, LITTLEROOT_TIP = 632;
@@ -69,6 +74,7 @@ export class Meadow {
   private signature = 0;
   private base = 0;
   private littleroot = false;
+  private highland = false;
   private readonly material = new Int8Array(512);
   private readonly plain = new Map<number, boolean>();
   private readonly saplings = new Map<number, boolean>();
@@ -86,6 +92,7 @@ export class Meadow {
     if (sum === this.signature) return;
     this.signature = sum;
     this.littleroot = artwork === LITTLEROOT_SET;
+    this.highland = artwork === LAVARIDGE_SET;
     this.squares.clear();
     this.ground.fill(0);
     this.material.fill(HIDDEN);
@@ -110,7 +117,8 @@ export class Meadow {
    * Where a tree grows from this square: its middle and its foot, in squares. Most trees are found by their trunk.
    * Some have the trunk hidden behind a building, or one half on the next map, so those are found by what is left.
    */
-  rooted(id: number, left: number, below: number): { middle: 0 | 1; foot: 1 | 2 } | null {
+  rooted(square: number, beside: number, under: number): { middle: 0 | 1; foot: 1 | 2 } | null {
+    const [id, left, below] = [this.shared(square), this.shared(beside), this.shared(under)];
     if (TREE_LEFT.has(id)) return { middle: 1, foot: 1 };
     if (TREE_RIGHT.has(id)) return TREE_LEFT.has(left) ? null : { middle: 0, foot: 1 };
     if (CROWN_LEFT.has(id)) return TREE_LEFT.has(below) ? null : { middle: 1, foot: 2 };
@@ -130,7 +138,10 @@ export class Meadow {
     return is;
   }
   forgetSaplings(): void { this.saplings.clear(); this.likenesses = []; }
-  isTreePart(id: number): boolean { return TREE_LEFT.has(id) || TREE_RIGHT.has(id) || CROWN_LEFT.has(id) || CROWN_RIGHT.has(id); }
+  private shared(id: number): number { return (this.highland && HIGHLAND.get(id)) || id; }
+  isTreePart(square: number): boolean { const id = this.shared(square); return TREE_LEFT.has(id) || TREE_RIGHT.has(id) || CROWN_LEFT.has(id) || CROWN_RIGHT.has(id); }
+  /** The ground this square's own picture shows behind the tree, if it is not simply more of what is around it. */
+  behindTree(id: number): number { return BANKED.has(id) ? BANK : 0; }
   isTuft(id: number): boolean { return TUFTS.has(id); }
   isFlower(id: number): boolean { return FLOWERS.has(id); }
   /** True when a square shows nothing but grass and path, so the soft ground replaces all of it. */
