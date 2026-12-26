@@ -158,7 +158,14 @@ export class Pack {
 
   private say(g: G, m: BagMemory, text: string, x: number, y: number, size: number, colour: string, shadow?: string): number { return this.font.write(g, m.u8, m.rom, text, x, y, size, colour, shadow); }
 
-  private icon({ u8, u16, rom }: BagMemory, id: number): HTMLCanvasElement {
+  held(m: BagMemory, id: number): number {
+    const { u16, save, settings } = m, scramble = u16[(settings + SCRAMBLE) >> 1] ?? 0;
+    let held = 0;
+    for (const { at, room } of POCKETS) for (let n = 0; n < room; n++) if (u16[(save + at) / 2 + n * 2] === id) held += (u16[(save + at) / 2 + n * 2 + 1] ?? 0) ^ scramble;
+    return held;
+  }
+
+  icon({ u8, u16, rom }: BagMemory, id: number): HTMLCanvasElement {
     const known = this.icons.get(id);
     if (known) return known;
     const address = (at: number) => rom + (((u16[at / 2 + 1] ?? 0) & 0x1ff) << 16 | (u16[at / 2] ?? 0)), entry = rom + ICONS + id * 8;

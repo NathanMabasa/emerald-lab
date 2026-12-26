@@ -12,11 +12,11 @@ const UNFADED_COLOURS = 0x37714, FIGHTERS = 0x24084, FIGHTER_SIZE = 0x58, HP = 0
 const SIZES = [[[8, 8], [16, 16], [32, 32], [64, 64]], [[16, 8], [32, 8], [32, 16], [64, 32]], [[8, 16], [8, 32], [16, 32], [32, 64]]] as const;
 const SPRITES = 0x20630, SPRITE_SIZE = 0x44, SPRITE_COUNT = 64, STATUS = 0x4c;
 const MON_COLOURS = 0x303678, SHINY_COLOURS = 0x304438, NATIONAL_NUMBER = 0x31dc82, LAST_SPECIES = 411;
-const TEXT_TOP = 112;
+const TEXT_TOP = 112, FAR_SIDE = [1, 3];
 const LOW_HEALTH = 0.25, THROW_STEPS = [2, 22, 48, 74], FIGHTER_TINT = 0.55;
 
 interface Fighter { species: number; hp: number; max: number; asleep: boolean }
-interface Place { x: number; y: number; pa: number; pb: number; pc: number; pd: number; flip: boolean; tile: number; bank: number; alpha: number }
+interface Place { x: number; y: number; pa: number; pb: number; pc: number; pd: number; flip: boolean; tile: number; bank: number; alpha: number; caught: boolean }
 interface Stand { key: string; bottom: number }
 
 export class Battle {
@@ -171,8 +171,8 @@ export class Battle {
       const k = ((b >> 9) & 31) * 16, pa = affine ? signed(word(k + 3)) : 256, pb = affine ? signed(word(k + 7)) : 0, pc = affine ? signed(word(k + 11)) : 0, pd = affine ? signed(word(k + 15)) : 256;
       const alpha = (a & 0xc00) === 0x400 ? front : 1;
       const fighter = wanted === 2 && w === 64 && h === 64, paints = fighter ? lit : colours;
-      if (fighter && this.black.ready) {
-        const place = { x: x0 + boxW / 2, y: y0 + boxH / 2, pa, pb, pc, pd, flip: !affine && (b & 0x1000) !== 0, tile: c & 0x3ff, bank: c >> 12, alpha };
+      if ((fighter || (wanted === 0 && w === 64 && h === 64)) && this.black.ready) {
+        const place = { x: x0 + boxW / 2, y: y0 + boxH / 2, pa, pb, pc, pd, flip: !affine && (b & 0x1000) !== 0, tile: c & 0x3ff, bank: c >> 12, alpha, caught: !fighter };
         if (this.swap(g, { u8, u16, wram, rom, vram }, colours, place, tint, now)) continue;
       }
       const skin = wanted < 2 ? this.panels.skin(u16, ((wram + UNFADED_COLOURS) >> 1) + 256 + (c >> 12) * 16) : null;
@@ -217,11 +217,11 @@ export class Battle {
     if (!bottom) return false;
     const det = at.pa * at.pd - at.pb * at.pc;
     if (!det) return true;
-    const back = at.bank === 0 || at.bank === 2, middle = (left + right) / 2 - 32;
+    const back = !at.caught && (at.bank === 0 || at.bank === 2), middle = (left + right) / 2 - 32;
     g.save();
     g.globalAlpha = at.alpha;
     g.imageSmoothingEnabled = false;
-    if (this.look.art === 'black' && full.every((c, i) => !i || c === colour(i))) {
+    if (!at.caught && this.look.art === 'black' && full.every((c, i) => !i || c === colour(i))) {
       const slid = this.slid(m, at), pose = this.black.thrower(this.look.slot, THROW_STEPS.filter((step) => slid >= step).length);
       if (pose) {
         this.show(pose);
@@ -237,7 +237,7 @@ export class Battle {
     if (stand?.key !== key || bottom > stand.bottom) this.stands[at.bank] = { key, bottom };
     const feet = (this.stands[at.bank]?.bottom ?? bottom) - 32, wide = figure.right - figure.left, tall = figure.bottom - figure.top;
     const size = Math.min(1, 74 / tall), lift = back ? 3 : 0;
-    const f = this.fighters[at.bank], weak = f && f.max && f.hp / f.max <= LOW_HEALTH, pace = f?.asleep ? 1100 : weak ? 260 : 520;
+    const f = at.caught ? undefined : this.fighters[at.bank], weak = f && f.max && f.hp / f.max <= LOW_HEALTH, pace = f?.asleep ? 1100 : weak ? 260 : 520;
     const breath = f?.hp === 0 ? 0 : Math.sin(now / pace + at.bank * 1.9), sway = f?.asleep || f?.hp === 0 ? 0 : Math.sin(now / (pace * 2.3) + at.bank) * 0.02;
     const lit = this.effects(full, colours.subarray(row, row + 16), figure, tint);
     this.show(lit);
@@ -277,8 +277,9 @@ export class Battle {
 
   /** Works out which Pokemon a picture shows by checking its colours against the cartridge. A doll or a disguise matches nothing. */
   private identify({ u8, u16, wram, rom }: Pick<BattleMemory, 'u8' | 'u16' | 'wram' | 'rom'>, full: number[], at: Place): { dex: number; shiny: boolean } | null {
-    const candidates = [u16[(wram + FIGHTERS + at.bank * FIGHTER_SIZE) >> 1] ?? 0];
-    for (let n = 0; n < SPRITE_COUNT; n++) {
+    // The game shows a newly caught Pokemon in front of everything else while it asks for a name. It is whoever stood on the far side.
+    const candidates = (at.caught ? FAR_SIDE : [at.bank]).map((n) => u16[(wram + FIGHTERS + n * FIGHTER_SIZE) >> 1] ?? 0);
+    for (let n = 0; n < SPRITE_COUNT && !at.caught; n++) {
       const s = (wram + SPRITES + n * SPRITE_SIZE) >> 1;
       if (((u16[s + 2] ?? 0) & 0x3ff) === at.tile && (u16[s + 2] ?? 0) >> 12 === at.bank) candidates.unshift(u16[s + 0x32 / 2] ?? 0);
     }

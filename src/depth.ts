@@ -6,6 +6,8 @@ import { Battle } from './battle';
 import { openMirageIsland } from './mirage';
 import { NEEDS, type Surfer, type Water, findSurfer, waterFor } from './surf';
 import { Card } from './card';
+import { Dex } from './dex';
+import { Shop } from './shop';
 import { Pack } from './pack';
 import { Roster } from './roster';
 import { Windows } from './windows';
@@ -17,8 +19,8 @@ const W = 240, H = 160, ABOVE = 32, GROUND_H = 224, SCALE = 4, ZOOM = 5;
 const SIZES = [[[8, 8], [16, 16], [32, 32], [64, 64]], [[16, 8], [32, 8], [32, 16], [64, 32]], [[8, 16], [8, 32], [16, 32], [32, 64]]] as const;
 const CB2_ADDRESS = 0x22c4, FRAME_COUNTER = 0x22e0;
 // Value the US release holds at that address while the player is on the map.
-const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, BAG = 0x081aad5d, SUMMARY = 0x081bfab5, CARD = 0x080c2711, MEETING_BIRCH = 0x0802f6b1;
-const SETTING_UP = new Set([0x08036761, 0x08036fad, 0x08137201, 0x081b01e1, 0x081b7f35, 0x080a92f9, 0x080a933d, 0x08059d41, 0x08059d51, 0x081aab9d, 0x081aad8d]), MAP_CODE = 0x08085dc0, MAP_CODE_END = 0x08086300;
+const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, BAG = 0x081aad5d, SUMMARY = 0x081bfab5, CARD = 0x080c2711, DEX = 0x080bb775, SHOP = 0x080dfd65, MEETING_BIRCH = 0x0802f6b1;
+const SETTING_UP = new Set([0x08036761, 0x08036fad, 0x08137201, 0x081b01e1, 0x081b7f35, 0x080a92f9, 0x080a933d, 0x08059d41, 0x08059d51, 0x081aab9d, 0x081aad8d, 0x080bb535, 0x080dfd95]), MAP_CODE = 0x08085dc0, MAP_CODE_END = 0x08086300;
 
 const SAVE_POINTER = 0x5d8c, SETTINGS_POINTER = 0x5d90, MAP_LAYOUT = 0x5dc0, MAP_TYPE = 0x3732f, MAP_BORDER = 7;
 const OUTDOORS = new Set([1, 2, 3, 6]); // town, city, route, ocean route
@@ -54,6 +56,8 @@ export class DepthView {
   private readonly pack = new Pack();
   private readonly summary = new Summary();
   private readonly card = new Card();
+  private readonly dex = new Dex();
+  private readonly shop = new Shop();
   private readonly ambience = new Ambience();
   private shownAt = 0;
   private drawnAt = -Infinity;
@@ -245,16 +249,18 @@ export class DepthView {
     if (!ctx) return false;
     const { callback } = this, empty = !(dispcnt & 0xf00) || (dispcnt & 0x80) !== 0;
     const playing = callback === ON_MAP || callback === BATTLE_STARTING, loading = SETTING_UP.has(callback) || (!playing && callback >= MAP_CODE && callback < MAP_CODE_END);
-    if (loading || (empty && (playing || callback === IN_BATTLE))) {
+    if (loading || (empty && (playing || callback === IN_BATTLE || callback === DEX || callback === SHOP))) {
       ctx.fillStyle = '#000';
       ctx.fillRect(0, 0, this.out.width, this.out.height);
       return true;
     }
     if (empty || (dispcnt & 7) !== 0) return false;
-    if (this.callback === IN_BATTLE && this.solid3d) return this.drawBattle(ctx);
+    if (this.callback === IN_BATTLE && this.solid3d) return this.drawDex(ctx) || this.drawBattle(ctx);
     if (this.callback === PARTY_MENU) return this.roster.draw(ctx, { u8: this.u8, wram: this.hw.wram, rom: this.hw.rom }, (bg, x, y) => this.pixel(bg, x, y), this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), performance.now());
     if (this.callback === BAG) return this.drawBag(ctx);
     if (this.callback === SUMMARY || this.callback === CARD) return this.drawPages(ctx, this.callback === CARD);
+    if (this.callback === DEX) return this.drawDex(ctx);
+    if (this.callback === SHOP) return this.drawShop(ctx);
     if (this.callback === MEETING_BIRCH) return this.battle.introduce(ctx, { u8: this.u8, u16: this.u16, ...this.hw }, this.colours(), (bg, x, y) => this.pixel(bg, x, y), performance.now());
     if (this.callback !== ON_MAP && this.callback !== BATTLE_STARTING) return false;
     const colours = this.colours();
@@ -339,6 +345,22 @@ export class DepthView {
     const hw = this.hw as Hardware, base = (pointer: number) => hw.wram + (this.u32[(hw.iwram + pointer) >> 2] ?? 0) - 0x02000000;
     const memory = { u8: this.u8, u16: this.u16, wram: hw.wram, rom: hw.rom, save: base(SAVE_POINTER), settings: base(SETTINGS_POINTER) };
     return this.pack.draw(ctx, memory, (bg, x, y) => this.pixel(bg, x, y), this.battle.fade({ u8: this.u8, u16: this.u16, ...hw }, 0, 256), performance.now());
+  }
+
+  private drawDex(ctx: CanvasRenderingContext2D): boolean {
+    const hw = this.hw as Hardware, { u8, u16, u32 } = this, settings = hw.wram + (u32[(hw.iwram + SETTINGS_POINTER) >> 2] ?? 0) - 0x02000000;
+    const memory = { u8, u16, u32, ...hw, settings }, fade = this.battle.fade({ u8, u16, ...hw }, 0, 256), now = performance.now();
+    if (this.callback === IN_BATTLE) {
+      const shown = this.dex.drawCaught(ctx, memory, this.black, fade, now);
+      if (shown) this.battle.camera(now);
+      return shown;
+    }
+    return this.dex.draw(ctx, memory, this.black, this.look.slot, (bg, x, y) => this.pixel(bg, x, y), this.colours(), fade, now);
+  }
+
+  private drawShop(ctx: CanvasRenderingContext2D): boolean {
+    const hw = this.hw as Hardware, { u8, u16, u32 } = this, base = (pointer: number) => hw.wram + (u32[(hw.iwram + pointer) >> 2] ?? 0) - 0x02000000;
+    return this.shop.draw(ctx, { u8, u16, u32, ...hw, save: base(SAVE_POINTER), settings: base(SETTINGS_POINTER) }, this.pack, (bg, x, y) => this.pixel(bg, x, y), this.colours(), this.battle.fade({ u8, u16, ...hw }, 0, 256), performance.now());
   }
 
   private drawPages(ctx: CanvasRenderingContext2D, card: boolean): boolean {
@@ -433,6 +455,7 @@ export class DepthView {
     const wide = control & 0x4000 ? 1 : 0, block = ((control >> 8) & 31) + (wide && sx & 256 ? 1 : 0) + (control & 0x8000 && sy & 256 ? 1 + wide : 0);
     const entry = this.u16[(vram + block * 0x800 + ((sy >> 3) & 31) * 64 + ((sx >> 3) & 31) * 2) >> 1] ?? 0;
     const tx = entry & 0x400 ? 7 - (sx & 7) : sx & 7, ty = entry & 0x800 ? 7 - (sy & 7) : sy & 7;
+    if (control & 0x80) return this.u8[vram + ((control >> 2) & 3) * 0x4000 + (entry & 0x3ff) * 64 + ty * 8 + tx] ?? 0;
     const pair = this.u8[vram + ((control >> 2) & 3) * 0x4000 + (entry & 0x3ff) * 32 + ty * 4 + (tx >> 1)] ?? 0;
     const c = tx & 1 ? pair >> 4 : pair & 15;
     return c ? ((entry >> 12) << 4) | c : 0;
