@@ -6,6 +6,7 @@ import { DepthView } from './depth';
 import { type Art, type Look, type Part, PRESETS, dress, loadLook, preview, saveLook, supportsHero } from './hero';
 import { identify, readRom } from './rom';
 import { claimTab, lastGame, shelve } from './shelf';
+import { TouchPad } from './touch';
 import { keep, keepFile, recall, restore } from './vault';
 
 const $ = <T extends HTMLElement>(id: string): T => {
@@ -19,8 +20,17 @@ const status = $('status');
 const speed = $<HTMLSelectElement>('speed');
 const slot = $<HTMLSelectElement>('slot');
 const pause = $<HTMLButtonElement>('pause');
-const say = (text: string) => { status.textContent = text; };
-const report = (e: unknown) => say(e instanceof Error ? e.message : 'Something went wrong.');
+const page = document.body.dataset;
+const say = (text: string, stay = false) => {
+  const repeated = status.textContent === text && status.getAnimations().length > 0;
+  status.textContent = text;
+  status.toggleAttribute('data-stay', stay);
+  // On a phone the words sit over the game, so they show for a moment and go. Holding A repeats the same words every frame.
+  if (!page.touch || !page.playing || repeated) return;
+  for (const old of status.getAnimations()) old.cancel();
+  if (!stay) status.animate({ opacity: [0, 1, 1, 0], offset: [0, 0.05, 0.85, 1] }, 3500);
+};
+const report = (e: unknown) => say(e instanceof Error ? e.message : 'Something went wrong.', true);
 
 const BUTTONS = ['A', 'B', 'L', 'R', 'Start', 'Select', 'Up', 'Down', 'Left', 'Right'] as const;
 type Button = (typeof BUTTONS)[number];
@@ -44,9 +54,10 @@ const black = new Black();
 const camera = new DepthView(view, black, look);
 const artReady = black.load().then(() => { $<HTMLOptionElement>('black-hero').hidden = !black.ready; });
 const fromKeys = new Set<Button>(), fromPad = new Set<Button>(), down = new Set<Button>();
+const touch = new TouchPad($('pad'), () => applyInput());
 
 async function persist(m: mGBAEmulator): Promise<void> {
-  try { await m.FSSync(); } catch { say('Could not store your save in this browser. Use Download save now.'); }
+  try { await m.FSSync(); } catch { say('Could not store your save in this browser. Use Download save now.', true); }
 }
 
 async function boot(): Promise<mGBAEmulator> {
@@ -82,7 +93,7 @@ async function boot(): Promise<mGBAEmulator> {
       const auto = m.getAutoSaveState(), name = auto?.autoSaveStateName.split('/').pop();
       if (auto && name) void keep(name, auto.data);
     },
-    coreCrashedCallback: () => say('The game crashed. Load a save state or open the ROM again.'),
+    coreCrashedCallback: () => say('The game crashed. Load a save state or open the ROM again.', true),
   });
   gba = m;
   return m;
@@ -91,7 +102,7 @@ async function boot(): Promise<mGBAEmulator> {
 function applyInput(): void {
   if (!gba || !running) return;
   for (const b of BUTTONS) {
-    const want = fromKeys.has(b) || fromPad.has(b);
+    const want = fromKeys.has(b) || fromPad.has(b) || touch.held.has(b);
     if (want === down.has(b)) continue;
     if (want && b === 'A') { const reason = camera.stopsSurf(); if (reason) { say(reason); continue; } }
     if (want) { down.add(b); gba.buttonPress(b); } else { down.delete(b); gba.buttonUnpress(b); }
@@ -109,6 +120,7 @@ function pollPad(): void {
     if (y < -0.5) fromPad.add('Up');
     if (y > 0.5) fromPad.add('Down');
   }
+  if (fromPad.size && !page.controller) { page.controller = 'true'; touch.clear(); }
   applyInput();
   requestAnimationFrame(pollPad);
 }
@@ -153,6 +165,8 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<voi
   $('stage').dataset.finding = String(camera.on);
   if (!m.loadGame(`${gamePath}/${name}`, sharedSave)) throw new Error('The emulator could not start that game.');
   running = true;
+  page.playing = 'true';
+  options(false);
   paused = false;
   camera.reset();
   setTimeout(() => camera.reset(), 1500);
@@ -194,6 +208,7 @@ addEventListener('keyup', (e) => {
 });
 addEventListener('blur', () => {
   fromKeys.clear();
+  touch.clear();
   applyInput();
   gba?.setFastForwardMultiplier(Number(speed.value));
 });
@@ -229,6 +244,18 @@ $('download').addEventListener('click', () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
+function options(open: boolean): void {
+  if (open) page.sheet = 'open'; else delete page.sheet;
+  $('options').textContent = open ? 'Close' : 'Settings';
+  $('options').setAttribute('aria-expanded', String(open));
+  touch.clear();
+}
+$('options').addEventListener('click', () => { options(!page.sheet); canvas.focus(); });
+const coarse = matchMedia('(pointer: coarse)');
+if (coarse.matches) page.touch = 'true';
+addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') { page.touch = 'true'; delete page.controller; } }, { capture: true });
+document.addEventListener('visibilitychange', () => { if (document.hidden) touch.clear(); });
+$('full').hidden = !document.fullscreenEnabled;
 $('full').addEventListener('click', () => { $('play').requestFullscreen().catch(report); canvas.focus(); });
 $<HTMLSelectElement>('filter').addEventListener('change', (e) => {
   $('stage').dataset.filter = (e.currentTarget as HTMLSelectElement).value;

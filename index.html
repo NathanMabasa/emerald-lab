@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <link rel="icon" href="data:," />
     <title>ROM Lab</title>
   </head>
@@ -27,8 +27,22 @@
       </div>
       <p>Choose boy or girl in the game. Your colours show straight away.</p>
     </section>
+    <div id="pad" role="group" aria-label="Game controls">
+      <button type="button" tabindex="-1" class="shoulder left" data-zone="L" data-lights="L">L</button>
+      <button type="button" tabindex="-1" class="shoulder right" data-zone="R" data-lights="R">R</button>
+      <div class="steer" data-zone="steer"><div class="cross" data-part-of-pad="cross"><i data-lights="Up"></i><i data-lights="Left"></i><i data-lights="Right"></i><i data-lights="Down"></i></div></div>
+      <div class="act" data-zone="act">
+        <button type="button" tabindex="-1" class="b" data-part-of-pad="B" data-lights="B">B</button>
+        <button type="button" tabindex="-1" class="a" data-part-of-pad="A" data-lights="A">A</button>
+      </div>
+      <div class="small">
+        <button type="button" tabindex="-1" data-zone="Select" data-lights="Select">Select</button>
+        <button type="button" tabindex="-1" data-zone="Start" data-lights="Start">Menu</button>
+      </div>
     </div>
-    <footer>
+    </div>
+    <button type="button" id="options" aria-controls="sheet" aria-expanded="false">Settings</button>
+    <footer id="sheet">
       <button id="pause" class="needs-game" disabled>Pause</button>
       <label>Speed <select id="speed"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option></select></label>
       <label>Slot <select id="slot"><option>1</option><option>2</option><option>3</option></select></label>
@@ -40,7 +54,7 @@
       <label>Time <select id="time"><option value="auto">Real time</option><option value="7">Sunrise</option><option value="12">Day</option><option value="18">Sunset</option><option value="23">Night</option></select></label>
       <label>Screen <select id="filter"><option value="sharp">Sharp</option><option value="soft">Soft</option><option value="lcd">LCD grid</option></select></label>
       <button id="full" class="needs-game" disabled>Full screen</button>
-      <p>Arrows move, X is A, Z is B, A and S are L and R, Enter is Start, Backspace is Select. Hold Space to fast-forward. Controllers work too.</p>
+      <p class="keys">Arrows move, X is A, Z is B, A and S are L and R, Enter is Start, Backspace is Select. Hold Space to fast-forward. Controllers work too.</p>
       <p id="details"></p>
     </footer>
     <script type="module" src="/src/main.ts"></script>

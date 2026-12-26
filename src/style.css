@@ -34,3 +34,83 @@ button:disabled { opacity: 0.45; cursor: default; }
   #play { flex-direction: column; }
   #hero:not([hidden]) { width: 100%; max-width: none; max-height: 55%; }
 }
+
+#pad, #options { display: none; }
+[hidden] { display: none !important; }
+
+[data-touch] { position: fixed; inset: 0; height: auto; display: block; overflow: hidden; overscroll-behavior: none; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+  --top: env(safe-area-inset-top, 0px); --right: env(safe-area-inset-right, 0px); --bottom: env(safe-area-inset-bottom, 0px); --left: env(safe-area-inset-left, 0px); --bar: 52px; --cross: clamp(112px, min(40vmin, 23dvh), 200px); --round: clamp(66px, 19vmin, 92px); }
+[data-touch] .keys { display: none; }
+[data-touch] #hero { touch-action: pan-y; }
+[data-touch] header { position: absolute; z-index: 3; inset: var(--top) var(--right) auto var(--left); padding: 6px 12px; min-height: var(--bar); }
+[data-touch] #play { position: absolute; inset: calc(var(--top) + var(--bar)) var(--right) var(--bottom) var(--left); flex-direction: column; touch-action: none; }
+[data-touch] #stage { flex: none; width: 100%; aspect-ratio: 3 / 2; max-height: 62%; }
+[data-touch] :is(button, select, .button) { min-height: 44px; }
+/* Safari zooms in on a control with smaller text than this, and the pad would keep you from zooming back out. */
+[data-touch] :is(select, input) { font-size: 16px; }
+[data-touch] .button { display: inline-grid; align-items: center; }
+
+[data-touch][data-playing] h1, [data-touch][data-playing]:not([data-sheet]) header .button { display: none; }
+[data-touch][data-playing] header { pointer-events: none; }
+[data-touch][data-playing] header .button { pointer-events: auto; }
+[data-touch][data-playing] #status { position: absolute; top: 100%; left: 50%; flex: none; width: max-content; max-width: calc(100% - 32px); translate: -50% 8px; padding: 8px 14px; border-radius: 8px; background: #131a17e6; opacity: 0; }
+[data-touch][data-playing] #status[data-stay] { opacity: 1; }
+[data-touch][data-playing] #options { display: block; position: absolute; z-index: 4; top: calc(var(--top) + 4px); right: calc(var(--right) + 12px); }
+[data-touch] #sheet { display: none; }
+[data-touch][data-sheet] #sheet { display: flex; position: absolute; z-index: 2; inset: 0; align-content: start; padding: calc(var(--top) + var(--bar) + 60px) calc(var(--right) + 16px) calc(var(--bottom) + 16px) calc(var(--left) + 16px); overflow: auto; background: #131a17f2; user-select: text; -webkit-user-select: text; }
+
+[data-touch][data-playing]:not([data-controller]) #pad { display: block; position: relative; flex: 1; min-height: 0; touch-action: none; }
+#pad button { position: absolute; display: grid; place-items: center; min-height: 0; padding: 0; background: #40544a; box-shadow: inset 0 0 0 1px #ffffff1f; touch-action: none; }
+#pad [data-held] { background: var(--go); color: #16210b; }
+.steer, .act { position: absolute; touch-action: none; }
+.steer { left: 0; bottom: 12%; padding: 18px; }
+.cross { position: relative; width: var(--cross); aspect-ratio: 1; pointer-events: none; }
+.cross i { position: absolute; width: 34%; height: 34%; background: #40544a; }
+.cross::before { content: ''; position: absolute; inset: 33%; background: #40544a; }
+.cross [data-lights='Up'] { left: 33%; top: 0; border-radius: 10px 10px 0 0; }
+.cross [data-lights='Down'] { left: 33%; bottom: 0; border-radius: 0 0 10px 10px; }
+.cross [data-lights='Left'] { top: 33%; left: 0; border-radius: 10px 0 0 10px; }
+.cross [data-lights='Right'] { top: 33%; right: 0; border-radius: 0 10px 10px 0; }
+.act { right: 0; bottom: 12%; width: calc(var(--round) * 2.1 + 30px); height: calc(var(--round) * 1.7 + 30px); }
+#pad .act button { width: var(--round); height: var(--round); border-radius: 50%; font-size: 24px; pointer-events: none; }
+#pad .a { right: 15px; top: 15px; }
+#pad .b { left: 15px; bottom: 15px; }
+#pad .shoulder { z-index: 1; top: 12px; width: 76px; height: 44px; font-size: 17px; }
+#pad .shoulder.left { left: 14px; }
+#pad .shoulder.right { right: 14px; }
+.small { position: absolute; top: 12px; left: 50%; translate: -50% 0; display: flex; gap: 10px; }
+#pad .small button { position: static; width: 72px; height: 44px; border-radius: 22px; }
+
+@media (max-width: 370px) {
+  #pad .shoulder { width: 60px; }
+  #pad .small button { width: 66px; }
+  .small { gap: 6px; }
+}
+@media (orientation: portrait) {
+  #hero:not([hidden]) ~ #pad :is(.shoulder, .small) { display: none; }
+  #hero:not([hidden]) ~ #pad :is(.steer, .act) { bottom: 0; }
+  #hero:not([hidden]) ~ #pad .steer { padding: 12px; }
+  [data-touch] #play:has(#hero:not([hidden])) { --cross: 112px; --round: 60px; }
+  [data-touch] #play:has(#hero:not([hidden])) #stage { max-height: 38%; }
+  [data-touch] #hero:not([hidden]) { width: 100%; max-width: none; max-height: 24dvh; grid-template-columns: auto minmax(0, 1fr); padding: 8px 14px; }
+  [data-touch] #portrait { width: 104px; height: 64px; }
+  [data-touch] :is(#presets, #colours, #hero p) { grid-column: 1 / -1; }
+}
+@media (orientation: landscape) {
+  [data-touch] { --cross: clamp(124px, 33vmin, 200px); --round: clamp(60px, 16vmin, 92px); }
+  [data-touch] #play { inset: 0; }
+  [data-touch] #stage { flex: 1; aspect-ratio: auto; max-height: none; }
+  [data-touch][data-playing]:not([data-controller]) #pad { position: absolute; inset: var(--top) var(--right) var(--bottom) var(--left); pointer-events: none; opacity: 0.72; }
+  #pad :is(.steer, .act, .shoulder, .small button) { pointer-events: auto; }
+  .steer, .act { bottom: 6%; }
+  .steer { padding: 12px; }
+  #pad .shoulder { top: 10px; }
+  #pad .shoulder.right { top: 58px; }
+  .small { position: static; translate: none; }
+  #pad .small button { position: absolute; width: 76px; }
+  #pad .small [data-zone='Select'] { left: 14px; top: 62px; }
+  #pad .small [data-zone='Start'] { right: 14px; top: 110px; }
+  [data-touch] #hero:not([hidden]) { position: absolute; z-index: 1; top: 60px; left: calc(var(--left) + 8px); width: 230px; max-height: 36dvh; border-radius: 10px; background: #131a17e6; }
+  [data-touch] #portrait { width: 104px; height: 64px; }
+  [data-touch] #hero p { display: none; }
+}
