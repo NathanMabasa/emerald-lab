@@ -4,6 +4,7 @@ import type { mGBAEmulator } from '@thenick775/mgba-wasm';
 import { Black } from './black';
 import { DepthView } from './depth';
 import { type Art, type Look, type Part, PRESETS, dress, loadLook, preview, saveLook, supportsHero } from './hero';
+import { Loading } from './loading';
 import { identify, readRom } from './rom';
 import { claimTab, lastGame, shelve } from './shelf';
 import { TouchPad } from './touch';
@@ -25,6 +26,7 @@ const say = (text: string, stay = false) => {
   const repeated = status.textContent === text && status.getAnimations().length > 0;
   status.textContent = text;
   status.toggleAttribute('data-stay', stay);
+  if (stay) loading.gone();
   // On a phone the words sit over the game, so they show for a moment and go. Holding A repeats the same words every frame.
   if (!page.touch || !page.playing || repeated) return;
   for (const old of status.getAnimations()) old.cancel();
@@ -42,16 +44,26 @@ const PAD: readonly (readonly [number, Button])[] = [
   [0, 'A'], [1, 'B'], [2, 'B'], [4, 'L'], [5, 'R'], [8, 'Select'], [9, 'Start'], [12, 'Up'], [13, 'Down'], [14, 'Left'], [15, 'Right'],
 ];
 
+// The view looks for the game twice, because its memory can still move while a save opens. The cover stays up for both.
+const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200;
+
 let gba: mGBAEmulator | null = null;
 let running = false;
 let paused = false;
 let syncTimer = 0;
 let mine = false;
+let opening = false;
 let restart: (() => Promise<void>) | null = null;
 const look: Look = loadLook();
 const view = $<HTMLCanvasElement>('view');
 const black = new Black();
 const camera = new DepthView(view, black, look);
+const loading = new Loading($('loading'), black, look, () => {
+  // Once the game runs, the view decides when to give up looking for it.
+  if (startedAt !== Infinity) return;
+  opening = false;
+  say('This is taking too long. Reload the page to try again.', true);
+});
 const artReady = black.load().then(() => { $<HTMLOptionElement>('black-hero').hidden = !black.ready; });
 const fromKeys = new Set<Button>(), fromPad = new Set<Button>(), down = new Set<Button>();
 const touch = new TouchPad($('pad'), () => applyInput());
@@ -102,7 +114,7 @@ async function boot(): Promise<mGBAEmulator> {
 function applyInput(): void {
   if (!gba || !running) return;
   for (const b of BUTTONS) {
-    const want = fromKeys.has(b) || fromPad.has(b) || touch.held.has(b);
+    const want = !loading.up && (fromKeys.has(b) || fromPad.has(b) || touch.held.has(b));
     if (want === down.has(b)) continue;
     if (want && b === 'A') { const reason = camera.stopsSurf(); if (reason) { say(reason); continue; } }
     if (want) { down.add(b); gba.buttonPress(b); } else { down.delete(b); gba.buttonUnpress(b); }
@@ -125,14 +137,23 @@ function pollPad(): void {
   requestAnimationFrame(pollPad);
 }
 
-async function open(file: File): Promise<void> {
+/** One at a time, because two games starting together would share one emulator and one loading screen. */
+async function once(work: () => Promise<void>): Promise<void> {
+  if (opening) return;
+  opening = true;
+  startedAt = Infinity;
+  try { await work(); } finally { opening = false; }
+}
+
+const open = (file: File) => once(async () => {
+  loading.step('Reading your game', 0.1);
   say('Reading…');
   const rom = await readRom(file);
   mine = mine || await claimTab();
-  restart = () => start(rom, false);
+  restart = () => once(() => start(rom, false));
   await start(rom, true);
   await shelve(file).catch(() => say('Playing, but this browser could not remember the game for next time'));
-}
+});
 
 async function carryOn(): Promise<void> {
   const file = await lastGame();
@@ -143,14 +164,17 @@ async function carryOn(): Promise<void> {
 }
 
 async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<void> {
+  loading.step('Starting up', 0.3);
   const info = await identify(rom);
   const m = await boot();
+  loading.step('Finding your saves', 0.5);
   if (resume) {
     await restore(m);
     // The browser can come back with an old copy after a crash. The file is written on every change, so it wins.
     const kept = await recall('hero.json');
     if (kept) { localStorage.setItem('hero-4', await kept.text()); Object.assign(look, loadLook()); }
   }
+  loading.step('Unpacking the artwork', 0.7);
   await artReady;
   if (look.art === 'black' && !black.ready) look.art = 'game';
   const heroReady = info.code === 'BPEE' && supportsHero(rom);
@@ -165,11 +189,13 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<voi
   $('stage').dataset.finding = String(camera.on);
   if (!m.loadGame(`${gamePath}/${name}`, sharedSave)) throw new Error('The emulator could not start that game.');
   running = true;
+  startedAt = lostAt = performance.now();
+  loading.step('Entering the world', 0.9);
   page.playing = 'true';
   options(false);
   paused = false;
   camera.reset();
-  setTimeout(() => camera.reset(), 1500);
+  setTimeout(() => camera.reset(), LOOK_AGAIN);
   pause.textContent = 'Pause';
   m.setFastForwardMultiplier(Number(speed.value));
   for (const el of document.querySelectorAll<HTMLButtonElement>('.needs-game')) el.disabled = false;
@@ -195,7 +221,7 @@ addEventListener('keydown', (e) => {
   if (!running || onControl(e) || e.metaKey || e.ctrlKey) return;
   if (e.code === 'Space') {
     e.preventDefault();
-    if (!e.repeat) gba?.setFastForwardMultiplier(4);
+    if (!e.repeat && !loading.up) gba?.setFastForwardMultiplier(4);
     return;
   }
   const b = KEYS[e.code];
@@ -256,7 +282,7 @@ if (coarse.matches) page.touch = 'true';
 addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') { page.touch = 'true'; delete page.controller; } }, { capture: true });
 document.addEventListener('visibilitychange', () => { if (document.hidden) touch.clear(); });
 $('full').hidden = !document.fullscreenEnabled;
-$('full').addEventListener('click', () => { $('play').requestFullscreen().catch(report); canvas.focus(); });
+$('full').addEventListener('click', () => { $('play').requestFullscreen().catch(() => say('Full screen is not available here.')); canvas.focus(); });
 $<HTMLSelectElement>('filter').addEventListener('change', (e) => {
   $('stage').dataset.filter = (e.currentTarget as HTMLSelectElement).value;
   canvas.focus();
@@ -313,7 +339,7 @@ $<HTMLSelectElement>('time').addEventListener('change', (e) => {
   camera.sky.hour = v === 'auto' ? 'auto' : Number(v);
   canvas.focus();
 });
-let lostAt = 0, found = true;
+let lostAt = 0, found = true, startedAt = Infinity;
 function drawView(): void {
   view.hidden = !(running && camera.draw());
   // The original picture sits underneath, so keep it covered until the 3D view has found the game.
@@ -321,6 +347,7 @@ function drawView(): void {
   if (searching && found) lostAt = performance.now();
   found = !searching;
   if (running) $('stage').dataset.finding = String(searching && performance.now() - lostAt < (source ? 60_000 : 8000));
+  if (loading.up && running && performance.now() - startedAt > SETTLED && $('stage').dataset.finding !== 'true') { loading.step('Ready', 1); loading.leave(); }
   const choice = running && source ? camera.choosing() : null;
   if (choice && (choice !== look.slot || $('hero').hidden)) {
     look.slot = choice;
@@ -331,4 +358,4 @@ function drawView(): void {
 }
 drawView();
 carryOn().catch(report);
-if (import.meta.env.DEV) Object.assign(window, { lab: { camera } });
+if (import.meta.env.DEV) Object.assign(window, { lab: { camera, loading } });

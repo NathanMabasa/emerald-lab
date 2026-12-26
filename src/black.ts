@@ -23,7 +23,7 @@ export class Black {
 
   async load(): Promise<void> {
     try {
-      const r = await fetch('/art/black.pack', { headers: { 'x-rom-lab': '1' } });
+      const r = await fetch('/art/black.pack', { headers: { 'x-rom-lab': '1' }, signal: AbortSignal.timeout(20_000) });
       if (!r.ok || !r.body) return;
       const data = new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
       let at = SPECIES * MON + HERO * 2;

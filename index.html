@@ -13,6 +13,11 @@
       <label class="button primary">Open ROM<input id="rom" type="file" accept=".gba,.zip,.rom" /></label>
     </header>
     <div id="play">
+    <section id="loading" aria-label="Loading" hidden>
+      <canvas aria-hidden="true"></canvas>
+      <p class="name">Emerald</p>
+      <div class="progress"><p class="step"></p><div role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100"><i></i></div></div>
+    </section>
     <main id="stage" data-filter="sharp"><canvas id="screen" width="240" height="160" tabindex="0" aria-label="Game screen"></canvas><canvas id="view" hidden></canvas></main>
     <section id="hero" aria-label="Your hero" hidden>
       <canvas id="portrait" width="130" height="80" aria-label="Hero preview"></canvas>

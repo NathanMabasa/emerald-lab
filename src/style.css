@@ -12,7 +12,15 @@ button:disabled { opacity: 0.45; cursor: default; }
 .primary { background: var(--go); color: #16210b; }
 .primary input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 :is(button, select, canvas):focus-visible, .button:focus-within { outline: 2px solid var(--go); outline-offset: 2px; }
-#play { display: flex; min-height: 0; background: var(--bg); }
+#play { display: flex; position: relative; min-height: 0; background: var(--bg); }
+#loading { position: absolute; z-index: 5; inset: 0; overflow: hidden; background: #131a17; transition: opacity 0.45s; }
+#loading[data-leaving] { opacity: 0; pointer-events: none; }
+#loading canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+#loading .name { position: absolute; inset: 14% 0 auto; text-align: center; font-size: clamp(36px, 9vmin, 76px); font-weight: 800; letter-spacing: 0.06em; line-height: 1; color: #fff; text-shadow: 0 3px 0 #1c6b4a, 0 6px 24px #0008; }
+#loading .progress { position: absolute; left: 50%; bottom: calc(5% + env(safe-area-inset-bottom, 0px)); width: min(340px, 74%); translate: -50% 0; padding: 10px 14px 14px; border-radius: 10px; background: #131a17cc; }
+#loading .step { margin-bottom: 8px; font-weight: 600; text-align: center; }
+#loading [role='progressbar'] { height: 8px; border-radius: 4px; background: #ffffff26; overflow: hidden; }
+#loading i { display: block; height: 100%; border-radius: 4px; background: var(--go); transform-origin: left; transform: scaleX(var(--done, 0)); transition: transform 0.4s ease-out; }
 #hero:not([hidden]) { flex: none; display: grid; gap: 10px; align-content: start; width: 300px; max-width: 45vw; padding: 14px; overflow: hidden auto; }
 #hero label { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 #hero select { flex: 1; min-width: 0; }
@@ -42,6 +50,7 @@ button:disabled { opacity: 0.45; cursor: default; }
   --top: env(safe-area-inset-top, 0px); --right: env(safe-area-inset-right, 0px); --bottom: env(safe-area-inset-bottom, 0px); --left: env(safe-area-inset-left, 0px); --bar: 52px; --cross: clamp(112px, min(40vmin, 23dvh), 200px); --round: clamp(66px, 19vmin, 92px); }
 [data-touch] .keys { display: none; }
 [data-touch] #hero { touch-action: pan-y; }
+[data-touch] #loading { position: fixed; }
 [data-touch] header { position: absolute; z-index: 3; inset: var(--top) var(--right) auto var(--left); padding: 6px 12px; min-height: var(--bar); }
 [data-touch] #play { position: absolute; inset: calc(var(--top) + var(--bar)) var(--right) var(--bottom) var(--left); flex-direction: column; touch-action: none; }
 [data-touch] #stage { flex: none; width: 100%; aspect-ratio: 3 / 2; max-height: 62%; }
