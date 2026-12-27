@@ -10,6 +10,7 @@ import { Starter } from './starter';
 import type { Art, Look, Slot } from './hero';
 import { Battle } from './battle';
 import { openMirageIsland } from './mirage';
+import { QUIT, addQuit } from './quit';
 import { BREATH, drown, goSwimming, shore, spent } from './swim';
 import { NEEDS, type Surfer, type Water, findSurfer, waterFor } from './surf';
 import { Card } from './card';
@@ -69,6 +70,7 @@ const SPARE = 0xf00000;
 const SWIM_SCRIPT = SPARE + 0x400, DROWN_SCRIPT = SPARE + 0x600;
 /** Where the running game puts SAVE in its START menu, and the instruction that does nothing instead. */
 const ADDS_SAVE = 0x09f518, SAVE_ROW = [0x2005, 0xf7ff, 0xffc9] as const, NOTHING = 0x46c0;
+const MENU_STEP = 0x5df4, MENU_WAITS = 0x0809fac5, MENU_CURSOR = 0x3760e, MENU_ROWS = 0x37610;
 
 interface Square { x: number; top: number }
 interface Hardware { rom: number; io: number; iwram: number; wram: number; palette: number; vram: number; oam: number }
@@ -178,6 +180,16 @@ export class DepthView {
     if (!this.hw || !this.travelling) return false;
     for (let at = this.hw.iwram + TASKS, n = 0; n < 16; n++, at += TASK_SIZE) if (this.u8[at + 4] === 1 && this.u32[at >> 2] === START_MENU) return true;
     return false;
+  }
+
+  /** Gives the START menu its QUIT row. */
+  offerQuit(): void { if (this.hw) addQuit(this.u16, this.hw.rom); }
+
+  /** True while the START menu points at QUIT and is waiting for a button. */
+  get quitting(): boolean {
+    if (!this.hw || !this.resting) return false;
+    const { iwram, wram } = this.hw;
+    return this.u32[(iwram + MENU_STEP) >> 2] === MENU_WAITS && this.u8[wram + MENU_ROWS + (this.u8[wram + MENU_CURSOR] ?? 0)] === QUIT;
   }
 
   /** The seconds on the game's own play clock, which stand still when the game does. */

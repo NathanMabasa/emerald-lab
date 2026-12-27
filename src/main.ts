@@ -6,6 +6,7 @@ import { DepthView } from './depth';
 import { Online } from './online';
 import { letter } from './letters';
 import { careful, choices, when } from './settings';
+import { Steady } from './steady';
 import { type Look, loadLook, saveLook, supportsHero } from './hero';
 import { Loading } from './loading';
 import { identify, readRom } from './rom';
@@ -50,7 +51,7 @@ const PAD: readonly (readonly [number, Button])[] = [
 ];
 
 // The view looks for the game twice, because its memory can still move while a save opens. The cover stays up for both.
-const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200, AFTER_SAVE_MS = 1500, JOIN_MS = 60_000, ENTER_MS = 60_000, PLACED_MS = 400, SETTLE_MS = 6000, MOST_TRIES = 4, ALIVE_BEATS = 4;
+const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200, AFTER_SAVE_MS = 1500, JOIN_MS = 60_000, ENTER_MS = 60_000, PLACED_MS = 400, SETTLE_MS = 6000, MOST_TRIES = 4, ALIVE_BEATS = 4, QUIT_MS = 3000, SURE_MS = 20_000;
 /** Emerald time: one clock for everyone online, two hours ahead of UTC, wherever they are and whatever their Time setting says. */
 const SHARED_ZONE = 2;
 /** How much faster the game runs while it is only getting somewhere behind the loading screen. */
@@ -176,6 +177,7 @@ function applyInput(): void {
     const want = !loading.up && !asking && !stale.has(b) && wanted(b);
     if (want === down.has(b)) continue;
     if (want && b === 'A') {
+      if (camera.quitting) quitAt = performance.now();
       const met = camera.meetsWater();
       if (met) {
         stale.add(b);
@@ -425,11 +427,12 @@ let relook = false;
 let titleArt: Look['art'] | null = null;
 
 /** Every story keeps its own character. Playing another one must not change who the first belongs to. */
+const steady = new Steady();
 function dress(): void {
-  if (!running || !emerald) return;
+  if (!running || !emerald || paused || waiting) return;
   if (camera.start.open) { fresh = false; return; }
   const story = camera.story();
-  if (!story) return;
+  if (!steady.holds(story ? `${story.slot}/${story.art}` : '', performance.now(), camera.travelling ? 150 : 1000) || !story) return;
   const own = fresh || relook;
   if (black.ready && (own || !story.art)) camera.markArt(look.art);
   const art = !black.ready ? 'game' : own ? look.art : story.art ?? look.art;
@@ -723,6 +726,17 @@ $<HTMLSelectElement>('filter').addEventListener('change', (e) => {
 pollPad();
 
 careful($<HTMLButtonElement>('title'), () => (safe() ? 'Leave this spot?' : 'Lose what is not saved?'), () => true, () => void backToTitle().catch(report));
+/** Set when QUIT is chosen. The menu closes itself first, so CONTINUE comes back to the map and not to the menu. */
+let quitAt = 0, warnedAt = -Infinity;
+function quit(now: number): void {
+  if (!quitAt) return;
+  if (now - quitAt > QUIT_MS || !running) { quitAt = 0; return; }
+  if (!camera.free || camera.resting) return;
+  quitAt = 0;
+  if (!safe() && now - warnedAt > SURE_MS) { warnedAt = now; camera.tell('This spot is not saved. Choose QUIT again to leave without it.'); return; }
+  letGo();
+  void backToTitle().catch(report);
+}
 async function backToTitle(): Promise<void> {
   options(null);
   if (keeping && gba && !(await holdPlace(gba))) { say('Could not keep this spot, so nothing was changed. Try again.', true); return; }
@@ -758,7 +772,9 @@ function drawView(): void {
   found = !searching;
   if (running) $('stage').dataset.finding = String(searching && !opened && performance.now() - lostAt < (emerald ? 60_000 : 8000));
   if (!joining && !entering && loading.up && running && performance.now() - startedAt > (opened ? 200 : SETTLED) && $('stage').dataset.finding !== 'true') { loading.step('Ready', 1); loading.leave(); }
+  if (running && emerald) camera.offerQuit();
   if (running && world === 'online') { camera.dropSave(); proveOpened(); }
+  quit(performance.now());
   enter(performance.now());
   // Restarting Emerald by its own buttons would show a title that belongs to neither story.
   if (world === 'online' && home && !entering && !opening && camera.titled) { home = false; void restart?.().catch(report); }
