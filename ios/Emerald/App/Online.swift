@@ -143,6 +143,9 @@ final class Online: NSObject, WKScriptMessageHandler {
         }
     }
 
+    /// The match a message came from, if it is still the one being played.
+    private func current(_ id: ObjectIdentifier) -> GKMatch? { match.flatMap { ObjectIdentifier($0) == id ? $0 : nil } }
+
     private func drop() {
         guard let match else { return }
         self.match = nil
@@ -173,22 +176,25 @@ extension Online: GKMatchDelegate {
     nonisolated func match(_ match: GKMatch, didReceive data: Data, fromRemotePlayer player: GKPlayer) {
         guard data.count <= Self.longest, let text = String(data: data, encoding: .utf8) else { return }
         guard inbox.put(text) else { return }
+        let id = ObjectIdentifier(match)
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.beat) {
-            guard let newest = self.inbox.take(), self.match === match, self.agreed else { return }
+            guard let newest = self.inbox.take(), self.current(id) != nil, self.agreed else { return }
             self.tell(["t": "said", "text": newest])
         }
     }
 
     nonisolated func match(_ match: GKMatch, player: GKPlayer, didChange state: GKPlayerConnectionState) {
+        let id = ObjectIdentifier(match)
         DispatchQueue.main.async {
-            guard self.match === match else { return }
+            guard let match = self.current(id) else { return }
             if state == .connected { self.started(match) } else if state == .disconnected { self.drop(); self.look() }
         }
     }
 
     nonisolated func match(_ match: GKMatch, didFailWithError error: Error?) {
+        let id = ObjectIdentifier(match)
         DispatchQueue.main.async {
-            guard self.match === match else { return }
+            guard self.current(id) != nil else { return }
             self.drop()
             self.look()
         }
