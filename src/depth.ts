@@ -3,13 +3,14 @@ import { Font } from './font';
 import { type Air, type Light, Sky } from './sky';
 import { Ambience } from './ambience';
 import { type Menu, StartMenu } from './start';
-import type { Black, Gait, Way } from './black';
+import type { Black, Gait, Swimmer, Way } from './black';
 import { Chooser } from './chooser';
 import { bringHome, handOver } from './newcomer';
 import { Starter } from './starter';
 import type { Art, Look, Slot } from './hero';
 import { Battle } from './battle';
 import { openMirageIsland } from './mirage';
+import { BREATH, drown, goSwimming, shore, spent } from './swim';
 import { NEEDS, type Surfer, type Water, findSurfer, waterFor } from './surf';
 import { Card } from './card';
 import { Dex } from './dex';
@@ -18,7 +19,7 @@ import { Pack } from './pack';
 import { Roster } from './roster';
 import { Windows } from './windows';
 import { Summary } from './summary';
-import { People } from './people';
+import { type Live, People } from './people';
 import { type Actor, type MapView, PEOPLE, World } from './world';
 
 /** Redraws the running game's map closer up, with cast shadows and light around the hero. */
@@ -51,6 +52,11 @@ const NEARLY_BLACK = 0.35, LEAVING = 2000, LOST = 1200, HOLD = 4000;
 // Without a Surf Pokemon to show, the hero would sit on the game's plain blue shape.
 const STAND_IN: Surfer = { dex: 320, shiny: false, name: 'WAILMER', metres: 2 };
 const KNOWS_SURF = 0x8be00, ASKS = 0x2008b530, ANSWERS_NO = 0x47702000;
+/** The game's own steps for setting out over water, and its questions about wild Pokemon and climbing out. */
+const SURF_STEPS = 0x55c4e4, SURF_STEP = [0x80b8e15, 0x80b8e61, 0x80b8ea9, 0x80b8f25] as const, MEETS_WILD = 0xb5288, MEETS = 0x464fb5f0, LEAVES_WATER = 0x8b1bc, LEAVES = 0x400b570;
+/** Numbers the game saves but never uses. They remember where a swimmer went in, and how much breath is gone. */
+const VARS = 0x139c, SHORE_MAP = 0xfd, SHORE_X = 0xfe, SHORE_Y = 0xff, SPENT = 0xfc;
+const STANDS_AT = 0x0b, WATER_LEVEL = 1, GROUND_LEVEL = 3, WET_MS = 20_000, ASK_AGAIN = 150, UNUSED = 0xff;
 const STEPS: Record<Way, readonly [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 interface Hero { float: number; tile: number; bank: number; way: Way; step: number; gait: Gait }
 const TASKS = 0x5e00, TASK_SIZE = 0x28, ASK_GENDER = 0x08030dc9, ASK_NAME = 0x08030fd5, CHOSEN = 6, MENU_OPENS = 0x0802fba5, MENU_LISTENS = 0x0803024d, MENU_ENDS = 0x080305a4, UNFADED = 0x37714, FADED = 0x37b14;
@@ -59,6 +65,8 @@ const TASKS = 0x5e00, TASK_SIZE = 0x28, ASK_GENDER = 0x08030dc9, ASK_NAME = 0x08
 const TRUCK = [25, 40] as const, SCRIPT = 0xe40, SCRIPT_SIZE = 0x74, SCRIPT_STATE = 0xe38, SCRIPT_OVER = 2, START_MENU = 0x0809fa35, TEAM = 0x244e9, COMMANDS = 0x081db67c, COMMANDS_END = 0x081dba08;
 /** An empty stretch at the end of the cartridge. Only the running copy is written to, never the file. */
 const SPARE = 0xf00000;
+/** The swimming scripts stay in one place, because a save made while one is running comes back to the same spot. */
+const SWIM_SCRIPT = SPARE + 0x400, DROWN_SCRIPT = SPARE + 0x600;
 /** Where the running game puts SAVE in its START menu, and the instruction that does nothing instead. */
 const ADDS_SAVE = 0x09f518, SAVE_ROW = [0x2005, 0xf7ff, 0xffc9] as const, NOTHING = 0x46c0;
 
@@ -68,6 +76,12 @@ interface Hardware { rom: number; io: number; iwram: number; wram: number; palet
 export class DepthView {
   on = true;
   solid3d = true;
+  private wetAt = -Infinity;
+  private shoreKey = '';
+  aloud: ((text: string) => void) | null = null;
+  private ticks = -1;
+  private asked: { at: number; surfer: Surfer | null } = { at: -Infinity, surfer: null };
+  private home: Uint8Array = new Uint8Array(0);
   private readonly world = new World();
   private readonly people = new People();
   private readonly battle: Battle;
@@ -94,7 +108,7 @@ export class DepthView {
   private matchedAt = 0;
   private water: Water = 'calm';
   private notice = { text: '', at: -Infinity };
-  private raft = { tile: -1, way: 'down' as Way, at: -Infinity };
+  private raft = { alone: false, tile: -1, way: 'down' as Way, at: -Infinity };
   private last: { hero: Hero; at: number } | null = null;
   private hw: Hardware | null = null;
   private u8 = new Uint8Array(0);
@@ -197,10 +211,14 @@ export class DepthView {
   settle(starter: number): void { this.perform(this.arriving ? bringHome(starter, this.look.slot) : handOver(starter)); }
 
   private perform(script: Uint8Array): void {
-    const { iwram, rom } = this.hw as Hardware, at = iwram + SCRIPT;
-    this.u8.set(script, rom + SPARE);
+    this.u8.set(script, (this.hw as Hardware).rom + SPARE);
+    this.run(SPARE);
+  }
+
+  private run(script: number): void {
+    const { iwram } = this.hw as Hardware, at = iwram + SCRIPT;
     this.u8.fill(0, at, at + SCRIPT_SIZE);
-    this.u32[(at + 8) >> 2] = 0x08000000 + SPARE;
+    this.u32[(at + 8) >> 2] = 0x08000000 + script;
     this.u32[(at + 92) >> 2] = COMMANDS;
     this.u32[(at + 96) >> 2] = COMMANDS_END;
     this.u8[at + 1] = 1;
@@ -219,32 +237,141 @@ export class DepthView {
     const outdoors = OUTDOORS.has(this.u8[(this.hw as Hardware).wram + MAP_TYPE] ?? 0), light = this.sky.update(now, outdoors);
     this.watchWater(waterFor(light));
     this.guardSurf(outdoors);
+    this.guardSwim();
     openMirageIsland(this.u16, (this.hw as Hardware).rom);
     return { outdoors, light };
   }
 
   /** Makes the running game refuse Surf while the sea is too rough for the party. The ROM file is never touched. */
   private guardSurf(outdoors: boolean): void {
-    const { wram, rom } = this.hw as Hardware, at = (rom + KNOWS_SURF) >> 2, now = this.u32[at], need = outdoors && this.black.ready ? NEEDS[this.water] : 0;
-    if (now !== ASKS && now !== ANSWERS_NO) return;
-    const surfer = need && !((this.u8[wram + AVATAR] ?? 0) & SURFING) ? findSurfer(this.u8, wram, rom) : null, wanted = surfer && surfer.metres < need ? ANSWERS_NO : ASKS;
-    if (now !== wanted) this.u32[at] = wanted;
+    const { wram } = this.hw as Hardware, need = outdoors && this.black.ready ? NEEDS[this.water] : 0, surfer = this.surfer();
+    this.answer(KNOWS_SURF, ASKS, ((this.u8[wram + AVATAR] ?? 0) & SURFING) !== 0 || (surfer !== null && surfer.metres >= need));
   }
 
-  /** The reason the hero cannot set out over the water in front of them, or null when the game should decide as usual. */
-  stopsSurf(): string | null {
-    if (!this.hw || this.callback !== ON_MAP || !this.black.ready) return null;
-    const { u8 } = this, { wram, rom, iwram } = this.hw, need = NEEDS[this.water], map = this.savedMap(), way = this.hero()?.way;
-    if (!need || !map || !way || u8[iwram + CONTROLS_LOCKED] || (u8[wram + AVATAR] ?? 0) & SURFING || !OUTDOORS.has(u8[wram + MAP_TYPE] ?? 0)) return null;
-    const save = (this.u32[(iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000, [dx, dy] = STEPS[way];
-    if (!((u8[wram + save + SURF_BADGE] ?? 0) & SURF_BADGE_BIT) || !this.world.isWater(this.memory(), map, map.heroX + dx, map.heroY + dy)) return null;
-    const surfer = findSurfer(u8, wram, rom);
-    if (!surfer || surfer.metres >= need) return null;
-    this.tell(`The sea is ${this.water}. ${surfer.name} is ${surfer.metres.toFixed(1)} m; you need ${need.toFixed(1)} m or calmer weather.`);
-    return this.notice.text;
+  /** Lets one of the game's own yes or no questions run as it always does, or has it always say no. */
+  private answer(question: number, asks: number, asking: boolean): void {
+    const at = ((this.hw as Hardware).rom + question) >> 2, now = this.u32[at], wanted = asking ? asks : ANSWERS_NO;
+    if ((now === asks || now === ANSWERS_NO) && now !== wanted) this.u32[at] = wanted;
   }
 
-  tell(text: string): void { this.notice = { text, at: performance.now() }; }
+  private saved(): number { const { iwram, wram } = this.hw as Hardware; return (this.u32[(iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000 + wram; }
+
+  private get badge(): boolean { return ((this.u8[this.saved() + SURF_BADGE] ?? 0) & SURF_BADGE_BIT) !== 0; }
+
+  /** The Pokemon that carries the hero over water. Without one they swim by themselves. */
+  private rides(): Surfer | null { return this.badge ? this.surfer() : null; }
+
+  /** Reading the whole party takes a while, and it cannot change many times a second. */
+  private surfer(): Surfer | null {
+    const { wram, rom } = this.hw as Hardware, now = performance.now();
+    if (now - this.asked.at > ASK_AGAIN) this.asked = { at: now, surfer: findSurfer(this.u8, wram, rom) };
+    return this.asked.surfer;
+  }
+
+  private get alone(): boolean { return this.black.ready && !this.rides(); }
+
+  /** What pressing A at the water's edge does: a reason to stay ashore, a swim, or null when the game should decide as usual. */
+  meetsWater(): { stay: string } | 'swim' | null {
+    if (!this.hw || this.callback !== ON_MAP || !this.black.ready || !this.free || !this.team || this.resting) return null;
+    const { u8, u32 } = this, { wram } = this.hw, type = u8[wram + MAP_TYPE] ?? 0, outdoors = OUTDOORS.has(type), map = this.savedMap(), way = this.hero()?.way;
+    if (!map || !way || (u8[wram + AVATAR] ?? 0) & SURFING || !(outdoors || type === UNDERGROUND)) return null;
+    const [dx, dy] = STEPS[way], x = map.heroX + dx, y = map.heroY + dy, me = u8[wram + AVATAR + 5] ?? 0, ahead = this.world.footing(this.memory(), map, x, y);
+    if (!ahead.water || ahead.solid || ahead.level !== WATER_LEVEL || ((u8[wram + OBJECTS + me * OBJECT_SIZE + STANDS_AT] ?? 0) & 15) !== GROUND_LEVEL) return null;
+    for (let n = 0, at = wram + OBJECTS; n < 16; n++, at += OBJECT_SIZE) if (n !== me && (u32[at >> 2] ?? 0) & 1 && this.u16[(at + 0x10) >> 1] === x + MAP_BORDER && this.u16[(at + 0x12) >> 1] === y + MAP_BORDER) return null;
+    const need = outdoors ? NEEDS[this.water] : 0, surfer = this.rides();
+    if (surfer) return surfer.metres < need ? { stay: `The sea is ${this.water}. ${surfer.name} is ${surfer.metres.toFixed(1)} m; you need ${need.toFixed(1)} m or calmer weather.` } : null;
+    return need ? { stay: `The water is too ${this.water} to swim. You need a big Water Pokemon that knows SURF.` } : 'swim';
+  }
+
+  /** Has the game ask, and then take the hero into the water without a Pokemon. The save itself remembers where they went in. */
+  swim(): void {
+    const map = this.savedMap(), save = this.saved(), vars = (save + VARS) >> 1;
+    if (!map) return;
+    this.u16[vars + SHORE_MAP] = ((this.u8[save + 4] ?? 0) << 8) | (this.u8[save + 5] ?? 0);
+    this.u16[vars + SHORE_X] = map.heroX;
+    this.u16[vars + SHORE_Y] = map.heroY;
+    this.u16[vars + SPENT] = 0;
+    this.guardSwim();
+    this.run(SWIM_SCRIPT);
+  }
+
+  /** Keeps the game's water rules in step with a hero who has no Pokemon under them. */
+  private guardSwim(): void {
+    const { rom, wram } = this.hw as Hardware, alone = this.alone, swimming = ((this.u8[wram + AVATAR] ?? 0) & SURFING) !== 0, steps = (rom + SURF_STEPS) >> 2;
+    if (this.u8[rom + SWIM_SCRIPT] === UNUSED) { this.u8.set(goSwimming(0x08000000 + SWIM_SCRIPT), rom + SWIM_SCRIPT); this.u8.set(drown(0x08000000 + DROWN_SCRIPT), rom + DROWN_SCRIPT); }
+    // The game would show a Pokemon first. A swimmer goes straight to the jump.
+    const [pose, show, jump, end] = SURF_STEP;
+    if (this.u32[steps + 2] === jump && this.u32[steps + 3] === end) { this.u32[steps] = alone ? jump : pose; this.u32[steps + 1] = alone ? end : show; }
+    const early = alone && swimming && !this.badge;
+    this.answer(MEETS_WILD, MEETS, !early);
+    this.answer(LEAVES_WATER, LEAVES, !early || this.ashore());
+    if (alone && swimming) { this.wetAt = performance.now(); this.breathe(); } else this.ticks = -1;
+  }
+
+  private breath(): number { return Math.max(0, 1 - (this.u16[((this.saved() + VARS) >> 1) + SPENT] ?? 0) / BREATH); }
+
+  /** Swimming costs breath, counted by the game's own clock. Talking, battles and menus do not. */
+  private breathe(): void {
+    const at = this.owner(), now = at ? this.clock * 60 + (this.u8[at + 0x12] ?? 0) : -1, before = this.ticks;
+    this.ticks = this.free ? now : -1;
+    if (now < 0 || before < 0 || !this.free) return;
+    const passed = (now - before + 3600) % 3600, slot = ((this.saved() + VARS) >> 1) + SPENT, was = this.breath();
+    if (!passed || passed > 600) return;
+    this.u16[slot] = Math.min(BREATH, (this.u16[slot] ?? 0) + spent(passed, this.water));
+    if (was > 0.35 && this.breath() <= 0.35) this.tell('You are getting tired. Head for the shore!');
+    if (this.breath() > 0) return;
+    this.ticks = -1;
+    this.run(DROWN_SCRIPT);
+  }
+
+  /** What is left of the swimmer's breath. */
+  private drawBreath(g: CanvasRenderingContext2D, now: number): void {
+    if (!this.hw || !this.free || !this.alone || !((this.u8[this.hw.wram + AVATAR] ?? 0) & SURFING)) return;
+    const left = this.breath(), wide = 240, x = (this.out.width - wide) / 2, y = this.out.height - 46;
+    g.save();
+    g.fillStyle = 'rgba(18, 23, 35, 0.94)';
+    g.fillRect(x - 6, y - 6, wide + 12, 24);
+    g.fillStyle = '#2b3650';
+    g.fillRect(x, y, wide, 12);
+    g.fillStyle = left > 0.35 ? '#4aa8ff' : left > 0.15 || Math.floor(now / 200) & 1 ? '#ffc857' : '#ff5d5d';
+    g.fillRect(x, y, Math.round(wide * left), 12);
+    g.restore();
+  }
+
+  /** Before the fifth badge a swimmer comes out on the side they went in, so no part of the story is swum past. */
+  private ashore(): boolean {
+    const map = this.savedMap(), way = this.hero()?.way, { u8, u16, u32 } = this, save = this.saved(), vars = (save + VARS) >> 1, { wram, rom } = this.hw as Hardware;
+    if (!map || !way) return false;
+    const home = u16[vars + SHORE_MAP] ?? 0, from = [u16[vars + SHORE_X] ?? 0, u16[vars + SHORE_Y] ?? 0] as const;
+    const refuse = (): boolean => { if (performance.now() - this.notice.at > NOTICE) this.tell('The current is too strong to climb out here yet. Swim back to your own shore.'); return false; };
+    if (home !== (((u8[save + 4] ?? 0) << 8) | (u8[save + 5] ?? 0))) {
+      const ahead = this.world.footing(this.memory(), map, map.heroX + STEPS[way][0], map.heroY + STEPS[way][1]);
+      return ahead.solid || ahead.water ? false : refuse();
+    }
+    const w = map.width - MAP_BORDER * 2 - 1, h = map.height - MAP_BORDER * 2, key = `${home}:${from}`, live = this.memory(), square = (x: number, y: number) => y * w + x;
+    if (this.shoreKey !== key) {
+      const host = (at: number) => { const p = u32[at >> 2] ?? 0; return p >= 0x08000000 && p < 0x0a000000 ? p - 0x08000000 + rom : 0; }, events = host(wram + MAP_HEADER + 4), blocked = new Set<number>();
+      if (events) {
+        const people = host(events + 4), triggers = host(events + 12);
+        for (let n = 0; people && n < (u8[events] ?? 0); n++) blocked.add(square(u16[(people + n * 24 + 4) >> 1] ?? 0, u16[(people + n * 24 + 6) >> 1] ?? 0));
+        for (let n = 0; triggers && n < (u8[events + 2] ?? 0); n++) if (host(triggers + n * 16 + 12)) blocked.add(square(u16[(triggers + n * 16) >> 1] ?? 0, u16[(triggers + n * 16 + 2) >> 1] ?? 0));
+      }
+      this.shoreKey = key;
+      this.home = shore(w, h, square(...from), (i) => { const f = this.world.footing(live, map, i % w, Math.floor(i / w)); return !f.solid && !f.water; }, blocked);
+    }
+    const lands = (d: Way) => {
+      const x = map.heroX + STEPS[d][0], y = map.heroY + STEPS[d][1], f = this.world.footing(live, map, x, y);
+      return f.solid || f.water ? null : x >= 0 && y >= 0 && x < w && y < h && this.home[square(x, y)] === 1;
+    };
+    // A turn takes effect before this is asked again, so facing open water every side has to be safe.
+    const sides = WAYS.flatMap((d) => { const safe = d ? lands(d) : null; return safe === null ? [] : [safe]; });
+    const facing = lands(way);
+    if (facing === false) return refuse();
+    return facing === true || (facing === null && sides.length > 0 && sides.every(Boolean));
+  }
+
+  /** Shows words over our own view. Emerald's plain picture has nowhere for them, so the page says them. */
+  tell(text: string): void { this.notice = { text, at: performance.now() }; if (!this.on) this.aloud?.(text); }
 
   private memory() { const { u8, u16, u32 } = this, { wram, rom, vram } = this.hw as Hardware; return { u8, u16, u32, wram, rom, vram }; }
 
@@ -371,6 +498,7 @@ export class DepthView {
       if (outdoors && lit) this.ambience.draw(ctx, now, this.travelled.x, this.travelled.y, light.lamp, light.calm);
       if (lit) this.sky.draw(ctx, now, this.travelled.x * ZOOM, this.travelled.y * ZOOM);
       this.drawOverlay(ctx, colours, dispcnt);
+      this.drawBreath(ctx, now);
       this.drawNotice(ctx, now);
       return true;
     }
@@ -395,6 +523,8 @@ export class DepthView {
     this.drawLight(ctx, light);
     this.sky.draw(ctx, now, this.travelled.x * ZOOM, this.travelled.y * ZOOM);
     this.drawOverlay(ctx, colours, dispcnt);
+    this.drawBreath(ctx, now);
+    this.drawNotice(ctx, now);
     return true;
   }
 
@@ -574,7 +704,7 @@ export class DepthView {
   }
 
   private actors(colours: Uint32Array, masked: boolean): Actor[] {
-    const { oam, vram } = this.hw as Hardware, found: Actor[] = [], me = this.heroNow(), hero = this.black.ready ? me : null, black = this.look.art === 'black', surfer = hero?.gait === 'swim' ? this.ride() : null;
+    const { oam, vram } = this.hw as Hardware, found: Actor[] = [], me = this.heroNow(), hero = this.black.ready ? me : null, black = this.look.art === 'black', surfer = hero?.gait === 'swim' ? this.rides() : null, lone = hero?.gait === 'swim' && !surfer, live = { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw as Hardware };
     for (let n = 127; n >= 0; n--) {
       const at = (oam >> 1) + n * 4, a = this.u16[at] ?? 0, b = this.u16[at + 1] ?? 0, c = this.u16[at + 2] ?? 0;
       if ((a & 0x300) === 0x200 || a & 0x2000 || (a & 0xc00) === 0x800) continue;
@@ -591,21 +721,23 @@ export class DepthView {
       }
       if (hero && (c & 0x3ff) === hero.tile && h === 32 && c >> 12 === hero.bank) {
         const frame = black ? this.black.walker(this.look.slot, hero.gait, hero.way, hero.step) : null;
-        if (hero.gait === 'swim' && surfer && w === 32) {
-          const image = this.afloat(surfer, hero.way, frame ?? this.fromScreen(c, (b & 0x1000) !== 0));
-          if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 30 - WATERLINE, w: 64, h: 64, shadow: false, size: SWIM_SIZE * (black ? HERO_SIZE : 1), person: true }); continue; }
+        if (hero.gait === 'swim' && w === 32) {
+          const image = surfer ? this.afloat(surfer, hero.way, frame ?? this.fromScreen(c, (b & 0x1000) !== 0)) : this.paddle(live, this.look.art, this.look.slot, hero.way);
+          if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 30 - WATERLINE, w: 64, h: 64, shadow: false, size: (lone ? 1 : SWIM_SIZE) * (black ? HERO_SIZE : 1), person: true }); continue; }
         }
         if (frame) {
           const image = new ImageData(64, 64);
           for (let y = 0; y < 32; y++) image.data.set(frame.data.subarray(y * 128, y * 128 + 128), y * 256);
+          this.soak(image);
           this.follow(image, hero.bank, colours);
           found.push({ image, x: x0 + w / 2 - 16, y: y0, w: 32, h: 32, shadow: true, size: HERO_SIZE, hero: true });
           continue;
         }
       }
-      if (surfer && (c & 0x3ff) === hero?.float) { this.raft = { tile: hero.float, way: hero.way, at: performance.now() }; continue; }
+      if ((surfer || lone) && (c & 0x3ff) === hero?.float) { this.raft = { alone: lone, tile: hero.float, way: hero.way, at: performance.now() }; continue; }
       // Hopping ashore, the game leaves its blue shape in the water for a moment. The Pokemon waits there instead.
-      if (hero && !surfer && (c & 0x3ff) === this.raft.tile && w === 32 && h === 32 && performance.now() - this.raft.at < LEAVING) {
+      if (hero && !surfer && !lone && (c & 0x3ff) === this.raft.tile && w === 32 && h === 32 && performance.now() - this.raft.at < LEAVING) {
+        if (this.raft.alone) continue;
         const image = this.afloat(this.ride(), this.raft.way, null);
         if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 22 - WATERLINE, w: 64, h: 64, shadow: false, size: SWIM_SIZE * (black ? HERO_SIZE : 1), person: true, behind: true }); continue; }
       }
@@ -619,6 +751,7 @@ export class DepthView {
         const v = sx & 1 ? pair >> 4 : pair & 15;
         if (v) px[y * 64 + x] = colours[256 + ((c >> 12) << 4) + v] ?? 0;
       }
+      if (h === 32 && (c & 0x3ff) === me?.tile && c >> 12 === me.bank) this.soak(image);
       found.push({ image, x: x0, y: y0, w, h, shadow: priority === 2 && h === 32 && w <= 32, hero: h === 32 && (c & 0x3ff) === me?.tile && c >> 12 === me.bank });
     }
     return found;
@@ -667,7 +800,7 @@ export class DepthView {
     const { iwram, wram } = this.hw, base = (p: number) => (this.u32[(iwram + p) >> 2] ?? 0) - 0x02000000 + wram, save = base(SAVE_POINTER), owner = base(SETTINGS_POINTER), hero = this.hero();
     if (!hero || save < wram || save > wram + 0x3c000 || owner < wram || owner > wram + 0x3f000) return null;
     const signed = (at: number) => ((this.u16[at >> 1] ?? 0) << 16) >> 16;
-    return { name: this.named(owner), art: this.look.art, slot: this.look.slot, map: [this.u8[save + 4] ?? 0, this.u8[save + 5] ?? 0], x: signed(save), y: signed(save + 2), way: hero.way, gait: hero.gait, mon: hero.gait === 'swim' ? this.ride().dex : 0 };
+    return { name: this.named(owner), art: this.look.art, slot: this.look.slot, map: [this.u8[save + 4] ?? 0, this.u8[save + 5] ?? 0], x: signed(save), y: signed(save + 2), way: hero.way, gait: hero.gait, mon: hero.gait === 'swim' ? this.rides()?.dex ?? 0 : 0 };
   }
 
   private named(at: number): string {
@@ -686,18 +819,18 @@ export class DepthView {
     if (!friend) return [];
     const { place } = friend, live = { u8, u16, u32, ...hw }, offset = this.people.where(live, map, place.map[0], place.map[1]);
     if (!offset) return [];
-    const { x, y, step } = friend.at(performance.now()), swims = place.gait === 'swim', black = place.art === 'black' && this.black.ready, pose = swims ? 0 : step;
+    const { x, y, step } = friend.at(performance.now()), swims = place.gait === 'swim', lone = swims && !place.mon, black = place.art === 'black' && this.black.ready, pose = swims ? 0 : step;
     const across = x + offset[0] - map.heroX, down = y + offset[1] - map.heroY;
     if (Math.abs(across) > 14 || down < -14 || down > 9) return [];
     const drawn = black ? this.black.walker(place.slot, place.gait, place.way, pose) : this.people.hero(live, place.slot, place.gait, place.way, pose);
     if (!drawn) return [];
-    const rider = this.square(drawn), image = swims && place.mon ? this.afloat({ dex: place.mon, shiny: false, name: '', metres: 1 }, place.way, rider) : this.whole(rider);
+    const rider = this.square(drawn), image = lone ? this.paddle(live, black ? 'black' : 'game', place.slot, place.way, step > 0) : swims ? this.afloat({ dex: place.mon, shiny: false, name: '', metres: 1 }, place.way, rider) : this.whole(rider);
     if (!image) return [];
     const bank = (u16[(hw.wram + SPRITES + (u8[hw.wram + AVATAR + 4] ?? 0) * SPRITE_SIZE + 4) >> 1] ?? 0) >> 12;
     this.follow(image, bank, colours);
-    this.tag(image, place.name, swims ? 8 : 20);
+    this.tag(image, place.name, lone ? 22 : swims ? 8 : 20);
     const foot = map.top + down * 16 + 16;
-    return [{ image, x: map.left + across * 16 - 24, y: swims ? foot - 2 - WATERLINE : foot - 64, w: 64, h: 64, shadow: !swims, size: (swims ? SWIM_SIZE : 1) * (black ? HERO_SIZE : 1), person: true }];
+    return [{ image, x: map.left + across * 16 - 24, y: swims ? foot - 2 - WATERLINE : foot - 64, w: 64, h: 64, shadow: !swims, size: (swims && !lone ? SWIM_SIZE : 1) * (black ? HERO_SIZE : 1), person: true }];
   }
 
   /** A picture of a person, made 32 by 32 if the game's is narrower. */
@@ -731,7 +864,7 @@ export class DepthView {
   private watchWater(next: Water): void {
     if (next === this.water) return;
     this.water = next;
-    if ((this.u8[(this.hw as Hardware).wram + AVATAR] ?? 0) & SURFING) this.tell(next === 'calm' ? 'The sea is calm again.' : next === 'choppy' ? 'The sea is getting choppy.' : 'The sea is turning rough. Hold on!');
+    if ((this.u8[(this.hw as Hardware).wram + AVATAR] ?? 0) & SURFING) this.tell(next === 'calm' ? 'The sea is calm again.' : this.alone ? 'The water is getting rough. Swim for the shore!' : next === 'choppy' ? 'The sea is getting choppy.' : 'The sea is turning rough. Hold on!');
   }
 
   /** The game drops the hero's details a moment before a battle starts, so keep the last ones while the same picture is showing. */
@@ -764,18 +897,58 @@ export class DepthView {
     return image;
   }
 
-  private ride(): Surfer { return findSurfer(this.u8, (this.hw as Hardware).wram, (this.hw as Hardware).rom) ?? STAND_IN; }
+  private ride(): Surfer { return this.surfer() ?? STAND_IN; }
 
-  /** The hero riding a Pokemon that swims low in the water. Rougher water throws them about more. */
-  private afloat(surfer: Surfer, way: Way, rider: ImageData | null): ImageData | null {
-    const now = performance.now(), t = this.travelled, S = 64;
+  private going(now: number): boolean {
+    const t = this.travelled;
     if (t.x !== this.moved.x || t.y !== this.moved.y) this.moved = { x: t.x, y: t.y, at: now };
-    const going = now - this.moved.at < 160, body = this.black.swimmer(surfer.dex, surfer.shiny, way, Math.floor(now / (going ? 190 : 480)) & 1);
-    if (!body) return null;
+    return now - this.moved.at < 160;
+  }
+
+  /** The hero swimming by themselves: their own walking pictures, chest deep, with each step a stroke. */
+  private paddle(live: Live, art: Art, slot: Slot, way: Way, moving?: boolean): ImageData | null {
+    const now = performance.now(), going = moving ?? this.going(now), stroke = going ? 1 + (Math.floor(now / 170) & 1) : 0;
+    const drawn = (art === 'black' ? this.black.walker(slot, 'walk', way, stroke) : null) ?? this.people.hero(live, slot, 'walk', way, stroke);
+    if (!drawn) return null;
+    const from = new Uint32Array(drawn.data.buffer), all = [...from.keys()].filter((i) => (from[i] ?? 0) >>> 24), xs = all.map((i) => i % drawn.width), ys = all.map((i) => Math.floor(i / drawn.width));
+    if (!all.length) return null;
+    const left = Math.min(...xs), top = Math.min(...ys), wide = Math.max(...xs) - left + 1, tall = Math.max(...ys) - top + 1, px = new Uint32Array(wide * tall);
+    for (const i of all) px[(Math.floor(i / drawn.width) - top) * wide + (i % drawn.width) - left] = from[i] ?? 0;
+    return this.float({ px, wide, tall }, way, null, going, Math.round(tall * 0.32));
+  }
+
+  /** Clothes stay dark and drip for a while after a swim. */
+  private soak(image: ImageData): void {
+    const now = performance.now(), wet = 1 - (now - this.wetAt) / WET_MS;
+    if (wet <= 0) return;
+    const { data, width } = image, px = new Uint32Array(data.buffer), dark = 1 - 0.34 * Math.min(1, wet * 1.6);
+    let left = width, right = 0, bottom = 0;
+    for (let i = 0; i < px.length; i++) {
+      if (!((px[i] ?? 0) >>> 24)) continue;
+      left = Math.min(left, i % width); right = Math.max(right, i % width); bottom = Math.floor(i / width);
+      data[i * 4] = (data[i * 4] ?? 0) * dark;
+      data[i * 4 + 1] = (data[i * 4 + 1] ?? 0) * (dark + 0.05);
+      data[i * 4 + 2] = (data[i * 4 + 2] ?? 0) * (dark + 0.14);
+    }
+    for (let n = 0; n < Math.ceil(wet * 5); n++) {
+      const life = now / 620 + n * 0.37, x = left + 1 + ((Math.floor(life) * 7 + n * 5) % Math.max(1, right - left - 1)), y = Math.round(bottom - 14 + (life % 1) * 14);
+      if (y >= 0) px[y * width + x] = 0xe0fff0d8;
+    }
+  }
+
+  /** The hero riding a Pokemon that swims low in the water. */
+  private afloat(surfer: Surfer, way: Way, rider: ImageData | null): ImageData | null {
+    const now = performance.now(), going = this.going(now), body = this.black.swimmer(surfer.dex, surfer.shiny, way, Math.floor(now / (going ? 190 : 480)) & 1);
+    return body && this.float(body, way, rider, going, Math.max(3, Math.round(body.tall * 0.24)));
+  }
+
+  /** Someone low in the water, with foam around them. Rougher water throws them about more. */
+  private float(body: Swimmer, way: Way, rider: ImageData | null, going: boolean, deep: number): ImageData {
+    const now = performance.now(), S = 64;
     const image = new ImageData(S, S), px = new Uint32Array(image.data.buffer), person = rider ? new Uint32Array(rider.data.buffer) : null;
     const swell = this.water === 'rough' ? 2.4 : this.water === 'choppy' ? 1.6 : 0.8, pace = this.water === 'rough' ? 280 : going ? 330 : 520;
     const bob = Math.round(Math.sin(now / pace) * swell), late = Math.round(Math.sin(now / pace - 0.7) * swell);
-    const { wide, tall } = body, deep = Math.max(3, Math.round(tall * 0.24)), left = 32 - (wide >> 1), top = WATERLINE - tall + deep + bob, half = wide / 2, small = wide < 26;
+    const { wide, tall } = body, left = 32 - (wide >> 1), top = WATERLINE - tall + deep + bob, half = wide / 2, small = wide < 26;
     const swim = () => {
       for (let y = 0; y < tall; y++) for (let x = 0; x < wide; x++) {
         const c = body.px[y * wide + x] ?? 0, at = (top + y) * S + left + x;

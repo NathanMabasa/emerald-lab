@@ -560,6 +560,13 @@ export class World {
     });
   }
 
+  /** What a square of the map is to someone on foot. `level` is the game's own height: 1 for water, 3 for ordinary ground. */
+  footing(memory: Memory, map: MapView, x: number, y: number): { solid: boolean; water: boolean; level: number } {
+    this.m = memory;
+    const v = this.cell(map, x + BORDER, y + BORDER);
+    return { solid: (v & 0xc00) !== 0, water: WATER.has(this.behaviour(v & 0x3ff)), level: v >> 12 };
+  }
+
   isWater(memory: Memory, map: MapView, x: number, y: number): boolean {
     this.m = memory;
     return WATER.has(this.behaviour(this.cell(map, x + BORDER, y + BORDER) & 0x3ff));

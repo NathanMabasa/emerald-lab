@@ -73,6 +73,7 @@ const lookChoice = document.getElementById('look') as HTMLSelectElement;
 const view = $<HTMLCanvasElement>('view');
 const black = new Black();
 const camera = new DepthView(view, black, look);
+camera.aloud = say;
 const loading = new Loading($('loading'), black, () => {
   // Once the game runs, the view decides when to give up looking for it.
   if (startedAt !== Infinity) return;
@@ -174,7 +175,14 @@ function applyInput(): void {
     if (asking && !loading.up && wanted(b) && !stale.has(b) && !chosen.has(b)) { chosen.add(b); asking.press(b); }
     const want = !loading.up && !asking && !stale.has(b) && wanted(b);
     if (want === down.has(b)) continue;
-    if (want && b === 'A') { const reason = camera.stopsSurf(); if (reason) { say(reason); continue; } }
+    if (want && b === 'A') {
+      const met = camera.meetsWater();
+      if (met) {
+        stale.add(b);
+        if (met === 'swim') camera.swim(); else camera.tell(met.stay);
+        continue;
+      }
+    }
     if (want) { down.add(b); gba.buttonPress(b); } else { down.delete(b); gba.buttonUnpress(b); }
   }
 }
