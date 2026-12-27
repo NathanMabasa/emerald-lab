@@ -66,6 +66,7 @@ let missing = false;
 let restart: (() => Promise<void>) | null = null;
 let cartridge: Uint8Array | null = null;
 const look: Look = loadLook();
+const lookChoice = document.getElementById('look') as HTMLSelectElement;
 const view = $<HTMLCanvasElement>('view');
 const black = new Black();
 const camera = new DepthView(view, black, look);
@@ -258,15 +259,38 @@ function leaveOnline(): void {
   if (cover) loading.leave();
 }
 
+/** Set while a new story is choosing its character, until that story starts and can remember it. */
+let fresh = false;
+
+/** Every story keeps its own character. Playing another one must not change who the first belongs to. */
+function dress(): void {
+  if (!running || !emerald) return;
+  if (camera.start.open) { fresh = false; return; }
+  const story = camera.story();
+  if (!story) return;
+  if (fresh || (black.ready && !story.art)) camera.markArt(look.art);
+  const art = !black.ready ? 'game' : fresh ? look.art : story.art ?? look.art;
+  fresh = false;
+  if (look.slot !== story.slot || look.art !== art) wear({ art, slot: story.slot });
+}
+
 function wear(next: Look): void {
   Object.assign(look, next);
   saveLook(look);
-  void store('hero.json', JSON.stringify(look));
+  if (black.ready) void store('hero.json', JSON.stringify(look));
+  showLook();
+}
+
+function showLook(): void {
+  if (lookChoice.value === look.art) return;
+  lookChoice.value = look.art;
+  lookChoice.dispatchEvent(new Event('change'));
 }
 
 /** Runs our own character screen while the game asks boy or girl, and gives the game its answer. */
 function askWho(): void {
   const { chooser } = camera, gender = running && emerald ? camera.choosing() : null, asked = camera.on ? gender : null;
+  if (gender) fresh = true;
   if (gender && !asked && look.slot !== gender) wear({ ...look, slot: gender });
   chooser.fingers = 'touch' in page && !('controller' in page);
   if (chooser.open !== (asked !== null)) {
@@ -353,7 +377,8 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<voi
   }
   loading.step('Unpacking the artwork', 0.7);
   await artReady;
-  if (look.art === 'black' && !black.ready) { look.art = 'game'; missing = true; }
+  if (!black.ready) { missing ||= Boolean(app) || look.art === 'black'; look.art = 'game'; }
+  showLook();
   emerald = info.code === 'BPEE' && supportsHero(rom);
   if (emerald && !lettered) { lettered = true; letter($('sheet'), rom); letter($('options'), rom); }
   const name = `${info.code || 'GAME'}-${info.sha1.slice(0, 8)}.gba`;
@@ -448,6 +473,7 @@ function saveSlot(n: number): void {
 function loadSlot(n: number): void {
   if (!gba?.loadState(n)) { say(`Slot ${n} could not be opened.`); return; }
   unsaved = false;
+  fresh = false;
   options(false);
   say(`Loaded slot ${n}`);
   canvas.focus();
@@ -535,6 +561,15 @@ $<HTMLSelectElement>('time').addEventListener('change', (e) => {
   canvas.focus();
 });
 choices(speed, 'Speed', false);
+lookChoice.value = look.art;
+choices(lookChoice, 'Look', false);
+lookChoice.addEventListener('change', () => {
+  const art = lookChoice.value === 'black' ? 'black' : 'game';
+  if (art === look.art) return;
+  if (!black.ready || !camera.story()) { say(black.ready ? 'Start playing first, then choose your look.' : 'The new artwork could not be opened.'); showLook(); return; }
+  camera.markArt(art);
+  wear({ ...look, art });
+});
 for (const [id, name] of [['camera', 'View'], ['time', 'Time of day'], ['filter', 'Picture']] as const) choices($<HTMLSelectElement>(id), name);
 
 let lostAt = 0, found = true, startedAt = Infinity;
@@ -549,6 +584,7 @@ function drawView(): void {
   if (!joining && loading.up && running && performance.now() - startedAt > (opened ? 200 : SETTLED) && $('stage').dataset.finding !== 'true') { loading.step('Ready', 1); loading.leave(); }
   askStart();
   askWho();
+  dress();
   keepPlace();
   if (online.on) online.share(camera.travelling ? camera.place() : null, performance.now());
   camera.friend = online.friend;

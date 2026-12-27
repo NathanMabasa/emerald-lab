@@ -5,7 +5,7 @@ import { Ambience } from './ambience';
 import { type Menu, StartMenu } from './start';
 import type { Black, Gait, Way } from './black';
 import { Chooser } from './chooser';
-import type { Look, Slot } from './hero';
+import type { Art, Look, Slot } from './hero';
 import { Battle } from './battle';
 import { openMirageIsland } from './mirage';
 import { NEEDS, type Surfer, type Water, findSurfer, waterFor } from './surf';
@@ -29,6 +29,8 @@ const OPENINGS = [[0x0802f6b0, 0x08032000], [0x080aa7a4, 0x080aafa4], [0x0816cbe
 const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, BAG = 0x081aad5d, SUMMARY = 0x081bfab5, CARD = 0x080c2711, DEX = 0x080bb775, SHOP = 0x080dfd65, MEETING_BIRCH = 0x0802f6b1;
 const SETTING_UP = new Set([0x08036761, 0x08036fad, 0x08137201, 0x081b01e1, 0x081b7f35, 0x080a92f9, 0x080a933d, 0x08059d41, 0x08059d51, 0x081aab9d, 0x081aad8d, 0x080bb535, 0x080dfd95]), MAP_CODE = 0x08085dc0, MAP_CODE_END = 0x08086300;
 
+/** Emerald leaves two bytes unused between the player's options and their Pokedex. The first one holds the art. */
+const GENDER = 8, ART_MARK = 0x16, ART_MARKS = { game: 0xe1, black: 0xb1 } as const;
 const SAVE_POINTER = 0x5d8c, SETTINGS_POINTER = 0x5d90, MAP_LAYOUT = 0x5dc0, MAP_TYPE = 0x3732f, MAP_BORDER = 7;
 const OUTDOORS = new Set([1, 2, 3, 6]); // town, city, route, ocean route
 const ROOM = 8, UNDERGROUND = 4, UNDERWATER = 5, MAP_HEADER = 0x37318, SETTLE_FRAMES = 12;
@@ -574,6 +576,24 @@ export class DepthView {
       }
       return { image, x, y, w, h, shadow: h === 32 && w <= 32 };
     });
+  }
+
+  /** The boy or girl of the story being played, and the art it was last played in. Null while no story is running. */
+  story(): { slot: Slot; art: Art | null } | null {
+    const at = this.owner();
+    if (!at || this.opening || this.start.open || this.choosing()) return null;
+    const named = this.u8[at] !== 0xff && this.u8.subarray(at, at + 7).some(Boolean), gender = this.u8[at + GENDER] ?? 0xff, mark = this.u8[at + ART_MARK];
+    if (!named || gender > 1) return null;
+    return { slot: gender ? 'girl' : 'boy', art: mark === ART_MARKS.black ? 'black' : mark === ART_MARKS.game ? 'game' : null };
+  }
+
+  /** Notes the art in the story itself, so every save remembers its own. */
+  markArt(art: Art): void { const at = this.owner(); if (at) this.u8[at + ART_MARK] = ART_MARKS[art]; }
+
+  private owner(): number {
+    if (!this.hw) return 0;
+    const { iwram, wram } = this.hw, at = (this.u32[(iwram + SETTINGS_POINTER) >> 2] ?? 0) - 0x02000000 + wram;
+    return at >= wram && at <= wram + 0x3f000 ? at : 0;
   }
 
   /** What the other player needs to know about this one, or null while there is nothing to show. */

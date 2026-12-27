@@ -21,14 +21,20 @@ export class Black {
 
   get ready(): boolean { return this.data !== null; }
 
+  /** A second go covers a phone that was busy the first time. */
   async load(): Promise<void> {
+    for (let go = 0; go < 2 && !this.data; go++) await this.fetch();
+  }
+
+  private async fetch(): Promise<void> {
     try {
-      const r = await fetch('/art/black.pack', { headers: { 'x-rom-lab': '1' }, signal: AbortSignal.timeout(20_000) });
+      const r = await fetch('/art/black.pack', { headers: { 'x-rom-lab': '1' }, signal: AbortSignal.timeout(12_000) });
       if (!r.ok) return;
       const raw = new Uint8Array(await r.arrayBuffer()), packed = raw[0] === 0x1f && raw[1] === 0x8b;
       // The app carries it unpacked. Only the browser version still has to unpack it.
       const data = packed ? new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) : raw;
       let at = SPECIES * MON + HERO * 2;
+      this.starts.length = 0;
       for (let n = 0; n < SPECIES; n++) { this.starts.push(at); at += 1 + PALETTE * 2 + 3 * (data[at] ?? 0) ** 2; }
       if (data.length === at) this.data = data;
     } catch (e) { console.error('New artwork did not load', e); }
