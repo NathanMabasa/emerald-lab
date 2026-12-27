@@ -1,43 +1,52 @@
-import type { Black, Figure } from './black';
-import type { Look } from './hero';
+import type { Black, Swimmer } from './black';
+import { type Hour, type Setting, bar, hourly, logo, metres, setting } from './scenery';
 
-/** Covers the game while it starts: the hero running under the sky of the hour, and a bar for the real steps. */
-type Tint = [number, number, number];
-interface Hour { high: Tint; low: Tint; far: Tint; near: Tint; grass: Tint; path: Tint; stars: number }
-const DAY: Hour = { high: [74, 144, 214], low: [186, 228, 240], far: [96, 168, 158], near: [62, 140, 104], grass: [96, 184, 112], path: [222, 200, 150], stars: 0 };
-const DUSK: Hour = { high: [70, 66, 128], low: [246, 164, 112], far: [120, 92, 128], near: [74, 78, 96], grass: [104, 128, 92], path: [206, 164, 128], stars: 0.35 };
-const NIGHT: Hour = { high: [12, 18, 46], low: [40, 62, 104], far: [30, 52, 80], near: [20, 40, 56], grass: [32, 70, 66], path: [84, 88, 100], stars: 1 };
-const RAYQUAZA = 384, STRIDE = 110, PACE = 0.075, LEAVE_MS = 450, STALLED_MS = 30_000;
-
-const scatter = (n: number) => { const v = Math.sin(n * 127.1 + 3.7) * 43758.5; return v - Math.floor(v); };
-const css = ([r, g, b]: Tint, a = 1) => `rgb(${r} ${g} ${b} / ${a})`;
-const sky = (hour: number) => (hour >= 7 && hour < 17 ? DAY : hour >= 5 && hour < 20 ? DUSK : NIGHT);
+/** Covers the game while something loads: Pokemon running through the scenery of Emerald's ending, over a bar for the real steps. */
+const EDGE = 64, SOIL = 80, FRAME_MS = 1000 / 60, ROOM = 64, LEAVE_MS = 450, STALLED_MS = 30_000, TALL = 176, WIDE = 240, SCROLL = 34, CELLS = 14, STEP_MS = 120;
+/** Runners with a full set of moving pictures, by their number: some of Hoenn's, and a few old friends. */
+const RUNNERS = [25, 38, 59, 78, 136, 197, 254, 255, 257, 258, 261, 262, 263, 264, 300, 309, 310, 359];
+const GAP = 26, PACE = 0.55, CHARGE = 5, SETTLE_MS = 700, LONGEST_TICK = 6;
+/** Heights are drawn a little closer together than life, or the smallest would be a few dots beside the largest. */
+const TALLEST = 58, METRES = 1.9, EVEN = 0.7;
+interface Runner { beats: HTMLCanvasElement[]; x: number; phase: number }
 
 export class Loading {
   private readonly root: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
   private readonly black: Black;
-  private readonly look: Look;
   private readonly still = matchMedia('(prefers-reduced-motion: reduce)');
-  private readonly frames: (HTMLCanvasElement | null)[] = [];
-  private dragon: HTMLCanvasElement | null = null;
-  private seen = 0;
-  private dressed = '';
+  private rom: Uint8Array | null = null;
+  private hour: Hour | '' = '';
+  private place: Setting | null = null;
+  private meter: ReturnType<typeof bar> | null = null;
+  private runners: Runner[] = [];
+  private title: HTMLCanvasElement | null = null;
+  private waiting: number[] = [];
+  private done = 0;
+  private along = 0;
+  private last = 0;
+  private began = 0;
   private leaving = 0;
   private frame = 0;
   private watch = 0;
 
   private readonly stalled: () => void;
 
-  constructor(root: HTMLElement, black: Black, look: Look, stalled: () => void) {
+  constructor(root: HTMLElement, black: Black, stalled: () => void) {
     this.stalled = stalled;
     this.root = root;
     this.black = black;
-    this.look = look;
     this.canvas = root.querySelector('canvas') as HTMLCanvasElement;
   }
 
   get up(): boolean { return !this.root.hidden && !this.leaving; }
+
+  /** Only Emerald carries this scenery. Anything else gets the plain cover. */
+  show(rom: Uint8Array | null): void {
+    this.rom = rom;
+    this.hour = '';
+    this.root.dataset.scene = String(rom !== null);
+  }
 
   step(text: string, done: number): void {
     if (this.leaving) { clearTimeout(this.leaving); this.leaving = 0; }
@@ -49,6 +58,8 @@ export class Loading {
     (this.root.querySelector('.step') as HTMLElement).textContent = text;
     bar.setAttribute('aria-valuenow', String(Math.round(done * 100)));
     bar.style.setProperty('--done', String(done));
+    this.done = done;
+    if (hidden) { this.along = 0; this.runners = []; this.began = this.last = performance.now(); }
     if (hidden) this.frame = requestAnimationFrame((now) => this.draw(now));
   }
 
@@ -69,76 +80,76 @@ export class Loading {
     delete this.root.dataset.leaving;
   }
 
-  private dress(): void {
-    const { black, look } = this, key = `${black.ready}${look.art}${look.slot}`;
-    if (key === this.dressed) return;
-    this.dressed = key;
-    const paint = (image: ImageData | null) => { if (!image) return null; const c = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height }); c.getContext('2d')?.putImageData(image, 0, 0); return c; };
-    this.frames.length = 0;
-    if (black.ready && look.art === 'black') this.frames.push(...[1, 0, 2, 0].map((beat) => paint(black.walker(look.slot, 'run', 'right', beat))));
-    const figure = black.mon(RAYQUAZA, false, false);
-    this.dragon = figure && paint(this.portrait(figure));
-    this.seen = performance.now();
+  private dress(rom: Uint8Array): void {
+    if (this.hour) return;
+    this.hour = hourly(new Date().getHours());
+    this.place = setting(rom, this.hour);
+    this.title = logo(rom);
+    this.meter = bar(rom, CELLS);
   }
 
-  private portrait({ px, colours, left, right, top, bottom }: Figure): ImageData {
-    const side = Math.sqrt(px.length), image = new ImageData(right - left, bottom - top);
-    for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
-      const c = px[y * side + x] ?? 0;
-      if (c) image.data.set([colours[c * 4] ?? 0, colours[c * 4 + 1] ?? 0, colours[c * 4 + 2] ?? 0, 255], ((y - top) * image.width + x - left) * 4);
+  /** Moves the pack along. Whoever runs off the left makes room for someone new on the right. */
+  private run(rom: Uint8Array, w: number, ticks: number, since: number): void {
+    if (this.still.matches) {
+      for (let x = GAP; x < w && !this.runners.some((r) => r.x + GAP * 4 > w);) { const next = this.next(rom, x); if (!next) break; this.runners.push(next); x += (next.beats[0]?.width ?? 0) + GAP; }
+      return;
     }
-    return image;
+    // They charge in, then settle into a steady run.
+    const pace = PACE + CHARGE * Math.exp(-since / SETTLE_MS);
+    for (const r of this.runners) r.x -= pace * ticks;
+    this.runners = this.runners.filter((r) => r.x + (r.beats[0]?.width ?? 0) > 0);
+    const last = this.runners.at(-1), end = last ? last.x + (last.beats[0]?.width ?? 0) + GAP : w;
+    if (end <= w) { const next = this.next(rom, w); if (next) this.runners.push(next); }
+  }
+
+  private next(rom: Uint8Array, x: number): Runner | null {
+    if (!this.waiting.length) this.waiting = [...RUNNERS].sort(() => Math.random() - 0.5);
+    const dex = this.waiting.pop() ?? 0, drawn = this.black.swimmer(dex, false, 'left', 0, 1)?.tall ?? 1, size = (TALLEST * (metres(rom, dex) / METRES) ** EVEN) / drawn;
+    const beats = [0, 1].map((beat) => this.black.swimmer(dex, false, 'left', beat, size)).filter((s): s is Swimmer => s !== null).map((s) => {
+      const c = Object.assign(document.createElement('canvas'), { width: s.wide, height: s.tall }), image = new ImageData(s.wide, s.tall);
+      new Uint32Array(image.data.buffer).set(s.px);
+      c.getContext('2d')?.putImageData(image, 0, 0);
+      return c;
+    });
+    return beats.length === 2 ? { beats, x, phase: Math.random() } : null;
   }
 
   private draw(now: number): void {
     if (this.root.hidden) return;
     this.frame = requestAnimationFrame((next) => this.draw(next));
-    const box = this.root.getBoundingClientRect(), scale = Math.max(2, Math.round(Math.min(box.width, box.height) / 170)), w = Math.ceil(box.width / scale), h = Math.ceil(box.height / scale), { canvas } = this;
+    const box = this.root.getBoundingClientRect(), scale = Math.max(1, Math.floor(Math.min(box.height / TALL, box.width / WIDE))), w = Math.ceil(box.width / scale), h = Math.ceil(box.height / scale), { canvas, rom } = this;
     if (!w || !h) return;
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     const g = canvas.getContext('2d');
-    if (!g) return;
-    this.dress();
+    if (!g || !rom) return;
+    this.dress(rom);
+    const { place, title } = this;
+    if (!place || !title) return;
     g.imageSmoothingEnabled = false;
-    const t = this.still.matches ? 0 : now, hour = sky(new Date().getHours()), ground = Math.round(h * 0.6), gone = t * PACE, light = g.createLinearGradient(0, 0, 0, ground);
-    light.addColorStop(0, css(hour.high));
-    light.addColorStop(1, css(hour.low));
-    g.fillStyle = light;
-    g.fillRect(0, 0, w, ground);
-    for (let i = 0; hour.stars && i < 40; i++) {
-      g.fillStyle = `rgb(255 255 255 / ${hour.stars * (0.35 + 0.35 * Math.sin(now / 700 + i * 2.4))})`;
-      g.fillRect(Math.floor(scatter(i) * w), Math.floor(scatter(i + 0.5) * ground * 0.6), 1, 1);
-    }
-    if (this.dragon) {
-      const span = w + this.dragon.width * 2, x = w - ((gone * 0.35 + span * 0.45) % span) + this.dragon.width * 0.5;
-      g.globalAlpha = 0.75 * Math.min(1, (now - this.seen) / 900);
-      g.drawImage(this.dragon, Math.round(x), Math.round(h * 0.1 + Math.sin(t / 900) * 4));
-      g.globalAlpha = 1;
-    }
-    const hills = (tone: Tint, top: number, rise: number, speed: number, wide: number) => {
-      g.fillStyle = css(tone);
-      for (let x = 0; x < w; x++) { const u = (x + gone * speed) / wide, y = Math.round(top - rise * (0.6 * Math.sin(u) + 0.4 * Math.sin(u * 2.3 + 1))); g.fillRect(x, y, 1, ground - y); }
+    const ticks = this.still.matches ? 0 : now / FRAME_MS, ground = Math.round(h * 0.74), top = ground - EDGE - SCROLL;
+    const across = (image: HTMLCanvasElement, speed: number, from: number, y: number, tall: number) => {
+      for (let x = Math.floor((ticks * speed) % 256) - 256; x < w; x += 256) g.drawImage(image, 0, from, 256, tall, x, y, 256, tall);
     };
-    hills(hour.far, ground - h * 0.14, h * 0.06, 0.12, 46);
-    hills(hour.near, ground - h * 0.05, h * 0.035, 0.3, 28);
-    const road = ground + Math.round(h * 0.05), deep = 22;
-    g.fillStyle = css(hour.grass);
-    g.fillRect(0, ground, w, h - ground);
-    g.fillStyle = css(hour.path);
-    g.fillRect(0, road, w, deep);
-    g.fillStyle = css(hour.near, 0.55);
-    for (let i = -1; i < w / 14 + 1; i++) {
-      const x = Math.round(i * 14 - (gone % 14)), n = Math.floor(gone / 14) + i, lift = ((n * 7) % 5 + 5) % 5;
-      g.fillRect(x, road - 4 + lift - 2, 2, 2);
-      g.fillRect(x + 6, road + deep + 3 + lift * 2, 2, 2);
-      g.fillRect(x + 3, road + 5 + lift * 3, 3, 1);
+    const upper = (image: HTMLCanvasElement) => { for (let x = 0; x < w; x += 256) g.drawImage(image, 0, 0, 256, 1, x, 0, 256, Math.max(0, top)); };
+    upper(place.back.image);
+    across(place.back.image, place.back.speed, 0, top, SCROLL + SOIL);
+    for (const d of place.drifts) for (const start of d.every) for (let x = Math.floor((start + ticks * d.speed) % 256) - 256; x < w; x += 256) g.drawImage(d.image, x, top + d.y);
+    across(place.middle.image, place.middle.speed, 0, top, SCROLL + SOIL);
+    across(place.grass.image, place.grass.speed, 0, top, SCROLL + SOIL);
+    for (let x = 0; x < w; x += 256) g.drawImage(place.grass.image, 0, SCROLL + SOIL - 1, 256, 1, x, ground + SOIL - EDGE, 256, Math.max(0, h - ground));
+    g.drawImage(title, Math.round((w - title.width) / 2), Math.max(2, Math.round((ground - ROOM - title.height) / 2)));
+    this.along += (this.done - this.along) * (1 - Math.exp((this.last - now) / 260));
+    this.run(rom, w, Math.min(LONGEST_TICK, (now - this.last) / FRAME_MS), now - this.began);
+    this.last = now;
+    for (const { beats, x, phase } of this.runners) {
+      const beat = Math.floor((ticks * FRAME_MS) / STEP_MS + phase) % 2, image = beats[beat];
+      if (image) g.drawImage(image, Math.round(x), ground + 7 - image.height - beat * 2);
     }
-    const hero = this.frames[Math.floor(t / STRIDE) % 4], middle = Math.round(w / 2);
-    if (!hero) return;
-    g.fillStyle = 'rgb(0 0 0 / 0.22)';
-    g.beginPath();
-    g.ellipse(middle, road + 15, 9, 3, 0, 0, Math.PI * 2);
-    g.fill();
-    g.drawImage(hero, middle - 16, road - 16);
+    const { meter } = this, low = ground + Math.round((h - ground) * 0.5);
+    if (meter) {
+      const wide = meter.empty.width, left = Math.round((w - wide) / 2), filled = Math.round(this.along * wide);
+      g.drawImage(meter.empty, left, low);
+      if (filled) g.drawImage(meter.full, 0, 0, filled, 8, left, low, filled, 8);
+    }
   }
 }

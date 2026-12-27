@@ -1,7 +1,9 @@
 import { type Air, type Light, Sky } from './sky';
 import { Ambience } from './ambience';
+import { type Menu, StartMenu } from './start';
 import type { Black, Gait, Way } from './black';
-import { type Look, type Slot, heroPalettes } from './hero';
+import { Chooser } from './chooser';
+import type { Look, Slot } from './hero';
 import { Battle } from './battle';
 import { openMirageIsland } from './mirage';
 import { NEEDS, type Surfer, type Water, findSurfer, waterFor } from './surf';
@@ -20,6 +22,8 @@ const W = 240, H = 160, ABOVE = 32, GROUND_H = 224, SCALE = 4, ZOOM = 5;
 const SIZES = [[[8, 8], [16, 16], [32, 32], [64, 64]], [[16, 8], [32, 8], [32, 16], [64, 32]], [[8, 16], [8, 32], [16, 32], [32, 64]]] as const;
 const CB2_ADDRESS = 0x22c4, FRAME_COUNTER = 0x22e0;
 // Value the US release holds at that address while the player is on the map.
+/** Start menu and Birch, title, intro, then Hall of Fame and credits. */
+const OPENINGS = [[0x0802f6b0, 0x08032000], [0x080aa7a4, 0x080aafa4], [0x0816cbe8, 0x081700f8], [0x08173560, 0x08177558]] as const;
 const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, BAG = 0x081aad5d, SUMMARY = 0x081bfab5, CARD = 0x080c2711, DEX = 0x080bb775, SHOP = 0x080dfd65, MEETING_BIRCH = 0x0802f6b1;
 const SETTING_UP = new Set([0x08036761, 0x08036fad, 0x08137201, 0x081b01e1, 0x081b7f35, 0x080a92f9, 0x080a933d, 0x08059d41, 0x08059d51, 0x081aab9d, 0x081aad8d, 0x080bb535, 0x080dfd95]), MAP_CODE = 0x08085dc0, MAP_CODE_END = 0x08086300;
 
@@ -43,7 +47,7 @@ const STAND_IN: Surfer = { dex: 320, shiny: false, name: 'WAILMER', metres: 2 };
 const KNOWS_SURF = 0x8be00, ASKS = 0x2008b530, ANSWERS_NO = 0x47702000;
 const STEPS: Record<Way, readonly [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 interface Hero { float: number; tile: number; bank: number; way: Way; step: number; gait: Gait }
-const TASKS = 0x5e00, TASK_SIZE = 0x28, ASK_GENDER = 0x08030dc9, ASK_NAME = 0x08030fd5, CHOSEN = 6, UNFADED = 0x37714, FADED = 0x37b14;
+const TASKS = 0x5e00, TASK_SIZE = 0x28, ASK_GENDER = 0x08030dc9, ASK_NAME = 0x08030fd5, CHOSEN = 6, MENU_OPENS = 0x0802fba5, MENU_LISTENS = 0x0803024d, MENU_ENDS = 0x080305a4, UNFADED = 0x37714, FADED = 0x37b14;
 
 interface Square { x: number; top: number }
 interface Hardware { rom: number; io: number; iwram: number; wram: number; palette: number; vram: number; oam: number }
@@ -60,6 +64,8 @@ export class DepthView {
   private readonly card = new Card();
   private readonly dex = new Dex();
   private readonly shop = new Shop();
+  readonly chooser: Chooser;
+  readonly start = new StartMenu();
   private readonly ambience = new Ambience();
   private shownAt = 0;
   private drawnAt = -Infinity;
@@ -90,6 +96,7 @@ export class DepthView {
   constructor(private readonly out: HTMLCanvasElement, private readonly black: Black, private readonly look: Look) {
     this.battle = new Battle(black, look);
     this.roster = new Roster(black);
+    this.chooser = new Chooser(black, look);
     out.width = W * SCALE;
     out.height = H * SCALE;
   }
@@ -115,24 +122,26 @@ export class DepthView {
     return null;
   }
 
-  /** Puts new hero colours into the running game: the cartridge copy, and any palette already loaded from it. */
-  wear(dressed: Uint8Array): void {
-    if (!this.hw) return;
-    const { u8, u16 } = this, { rom, wram } = this.hw;
-    for (const { at, size, colour } of heroPalettes()) {
-      const read = (from: Uint8Array, base: number) => Array.from({ length: 16 }, (_, i) => (from[base + colour(i)] ?? 0) | ((from[base + colour(i) + 1] ?? 0) << 8));
-      const before = read(u8, rom), after = read(dressed, 0);
-      u8.set(dressed.subarray(at, at + size), rom + at);
-      if (before.every((c, i) => c === after[i])) continue;
-      for (let row = 0; row < 32; row++) {
-        const full = ((wram + UNFADED) >> 1) + row * 16, shown = ((wram + FADED) >> 1) + row * 16;
-        if (!before.every((c, i) => !i || u16[full + i] === c)) continue;
-        for (let i = 1; i < 16; i++) {
-          if (u16[shown + i] === u16[full + i]) u16[shown + i] = after[i] ?? 0;
-          u16[full + i] = after[i] ?? 0;
-        }
-      }
+  /** The game's own start menu, from the moment it is drawn until it has faded away. */
+  menu(): Menu | null {
+    if (!this.hw || this.callback !== MEETING_BIRCH) return null;
+    for (let at = this.hw.iwram + TASKS, n = 0; n < 16; n++, at += TASK_SIZE) {
+      const step = this.u32[at >> 2] ?? 0, data = (k: number) => this.u16[(at + 8 + k * 2) >> 1] ?? 0;
+      if (this.u8[at + 4] === 1 && step > MENU_OPENS && step < MENU_ENDS) return { kind: data(0), item: data(1), ready: step === MENU_LISTENS };
     }
+    return null;
+  }
+
+  /** True on the title, intro, start menu, ending and a restart: nothing there is a place to come back to. */
+  get opening(): boolean { return !this.callback || OPENINGS.some(([from, to]) => this.callback >= from && this.callback < to); }
+
+  /** True once the story is on screen, with a place worth coming back to. */
+  get travelling(): boolean { return this.callback === ON_MAP; }
+
+  private drawStart(ctx: CanvasRenderingContext2D): boolean {
+    const hw = this.hw as Hardware, { u8, u32, u16 } = this, settings = hw.wram + (u32[(hw.iwram + SETTINGS_POINTER) >> 2] ?? 0) - 0x02000000, scrolled = u16[(hw.io >> 1) + 9] ?? 0;
+    this.start.draw(ctx, { u8, rom: hw.rom, frame: Math.min(19, (u8[settings + 0x14] ?? 0) >> 3), pixel: (x, y) => this.pixel(0, x, y - scrolled), colours: this.colours() });
+    return true;
   }
 
   /** Moves the weather and the sea on. This runs in every view, so changing the view cannot calm the water. */
@@ -245,6 +254,8 @@ export class DepthView {
 
   private paint(): boolean {
     if (!this.hw) return false;
+    const page = this.start.open ? this.out.getContext('2d') : null;
+    if (page) return this.drawStart(page);
     if (!this.on) { if (this.callback === ON_MAP) this.weather(performance.now()); return false; }
     const io = this.hw.io >> 1, dispcnt = this.u16[io] ?? 0;
     const ctx = this.out.getContext('2d');
@@ -263,6 +274,7 @@ export class DepthView {
     if (this.callback === SUMMARY || this.callback === CARD) return this.drawPages(ctx, this.callback === CARD);
     if (this.callback === DEX) return this.drawDex(ctx);
     if (this.callback === SHOP) return this.drawShop(ctx);
+    if (this.callback === MEETING_BIRCH && this.chooser.open) { this.chooser.draw(ctx, { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw }, this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), performance.now()); return true; }
     if (this.callback === MEETING_BIRCH) return this.battle.introduce(ctx, { u8: this.u8, u16: this.u16, ...this.hw }, this.colours(), (bg, x, y) => this.pixel(bg, x, y), performance.now());
     if (this.callback !== ON_MAP && this.callback !== BATTLE_STARTING) return false;
     const colours = this.colours();

@@ -6,6 +6,8 @@ roms/
 *.sav
 *.ss*
 public/emulator/
+ios/Emerald/Game/
+xcuserdata/
 __pycache__/
 saves/
 *.nds

@@ -15,26 +15,10 @@
     <div id="play">
     <section id="loading" aria-label="Loading" hidden>
       <canvas aria-hidden="true"></canvas>
-      <p class="name">Emerald</p>
       <div class="progress"><p class="step"></p><div role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100"><i></i></div></div>
     </section>
     <main id="stage" data-filter="sharp"><canvas id="screen" width="240" height="160" tabindex="0" aria-label="Game screen"></canvas><canvas id="view" hidden></canvas></main>
-    <section id="hero" aria-label="Your hero" hidden>
-      <canvas id="portrait" width="130" height="80" aria-label="Hero preview"></canvas>
-      <label>Hero <select id="art"><option value="game">Game original</option><option value="recolour">Original, my colours</option><option id="black-hero" value="black" hidden>Black hero</option></select></label>
-      <div id="presets"></div>
-      <div id="colours">
-      <label>Skin tone <input type="color" data-part="skin" /></label>
-      <label>Hair colour <input type="color" data-part="hair" /></label>
-      <label>Outfit colour <input type="color" data-part="outfit" /></label>
-      <label>Shirt colour <input type="color" data-part="shirt" /></label>
-      <label>Trim colour <input type="color" data-part="trim" /></label>
-      </div>
-      <p>Choose boy or girl in the game. Your colours show straight away.</p>
-    </section>
     <div id="pad" role="group" aria-label="Game controls">
-      <button type="button" tabindex="-1" class="shoulder left" data-zone="L" data-lights="L">L</button>
-      <button type="button" tabindex="-1" class="shoulder right" data-zone="R" data-lights="R">R</button>
       <div class="steer" data-zone="steer"><div class="cross" data-part-of-pad="cross"><i data-lights="Up"></i><i data-lights="Left"></i><i data-lights="Right"></i><i data-lights="Down"></i></div></div>
       <div class="act" data-zone="act">
         <button type="button" tabindex="-1" class="b" data-part-of-pad="B" data-lights="B">B</button>
@@ -59,7 +43,7 @@
       <label>Time <select id="time"><option value="auto">Real time</option><option value="7">Sunrise</option><option value="12">Day</option><option value="18">Sunset</option><option value="23">Night</option></select></label>
       <label>Screen <select id="filter"><option value="sharp">Sharp</option><option value="soft">Soft</option><option value="lcd">LCD grid</option></select></label>
       <button id="full" class="needs-game" disabled>Full screen</button>
-      <p class="keys">Arrows move, X is A, Z is B, A and S are L and R, Enter is Start, Backspace is Select. Hold Space to fast-forward. Controllers work too.</p>
+      <p class="keys">Arrows move, X is A, Z is B, Enter is Start, Backspace is Select. Hold Space to fast-forward. Controllers work too.</p>
       <p id="details"></p>
     </footer>
     <script type="module" src="/src/main.ts"></script>

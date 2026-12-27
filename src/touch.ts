@@ -1,5 +1,5 @@
 /** On-screen controls. Thumbs slide, so a finger belongs to the zone it landed in and picks a button by where it is now. */
-export type TouchButton = 'A' | 'B' | 'L' | 'R' | 'Start' | 'Select' | 'Up' | 'Down' | 'Left' | 'Right';
+export type TouchButton = 'A' | 'B' | 'Start' | 'Select' | 'Up' | 'Down' | 'Left' | 'Right';
 type Zone = 'steer' | 'act' | TouchButton;
 interface Finger { zone: Zone; button: TouchButton | null }
 

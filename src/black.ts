@@ -49,9 +49,9 @@ export class Black {
     return figure;
   }
 
-  /** beat is 0 or 1, the two halves of a stroke. */
-  swimmer(dex: number, shiny: boolean, way: Way, beat: number): Swimmer | null {
-    const start = this.starts[dex - 1], key = `${dex}${shiny}${way}${beat}`, known = this.swimmers.get(key);
+  /** beat is 0 or 1, the two halves of a stroke. size is how much larger to make them, instead of enough to ride. */
+  swimmer(dex: number, shiny: boolean, way: Way, beat: number, size?: number): Swimmer | null {
+    const start = this.starts[dex - 1], key = `${dex}${shiny}${way}${beat}:${size ?? ''}`, known = this.swimmers.get(key);
     if (known) return known;
     if (!this.data || start === undefined) return null;
     const { data } = this, side = data[start] ?? 32, paint = start + 1 + (shiny ? PALETTE : 0), frame = (way === 'up' ? 0 : way === 'down' ? 2 : 4) + beat, from = start + 1 + PALETTE * 2 + (frame * side * side) / 2;
@@ -60,7 +60,7 @@ export class Black {
     for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) if (at(x, y)) { left = Math.min(left, x); right = Math.max(right, x + 1); top = Math.min(top, y); bottom = Math.max(bottom, y + 1); }
     const w = right - left, h = bottom - top, get = (x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? at(left + x, top + y) : 0);
     // Small Pokemon grow enough to carry someone. Doubling along the edges first keeps their outline clean.
-    const grow = Math.max(1, Math.min(1.6, CARRIES / w)), wide = Math.round(w * grow), tall = Math.round(h * grow), px = new Uint32Array(wide * tall);
+    const grow = size ?? Math.max(1, Math.min(1.6, CARRIES / w)), wide = Math.round(w * grow), tall = Math.round(h * grow), px = new Uint32Array(wide * tall);
     for (let y = 0; y < tall; y++) for (let x = 0; x < wide; x++) {
       const u = Math.floor(((x + 0.5) / wide) * w * 2), v = Math.floor(((y + 0.5) / tall) * h * 2), cx = u >> 1, cy = v >> 1;
       const beside = get(cx + (u & 1 ? 1 : -1), cy), above = get(cx, cy + (v & 1 ? 1 : -1)), across = get(cx + (u & 1 ? -1 : 1), cy), below = get(cx, cy + (v & 1 ? -1 : 1));

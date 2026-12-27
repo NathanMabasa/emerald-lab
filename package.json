@@ -8,7 +8,8 @@
     "dev": "vite --host 127.0.0.1 --port 5179 --strictPort",
     "prebuild": "node scripts/sync-emulator.mjs",
     "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "app": "npm run build && node scripts/app.mjs"
   },
   "dependencies": {
     "@thenick775/mgba-wasm": "2.7.1"

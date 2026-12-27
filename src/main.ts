@@ -3,7 +3,7 @@ import type mGBA from '@thenick775/mgba-wasm';
 import type { mGBAEmulator } from '@thenick775/mgba-wasm';
 import { Black } from './black';
 import { DepthView } from './depth';
-import { type Art, type Look, type Part, PRESETS, dress, loadLook, preview, saveLook, supportsHero } from './hero';
+import { type Look, loadLook, saveLook, supportsHero } from './hero';
 import { Loading } from './loading';
 import { identify, readRom } from './rom';
 import { claimTab, lastGame, shelve } from './shelf';
@@ -22,6 +22,8 @@ const speed = $<HTMLSelectElement>('speed');
 const slot = $<HTMLSelectElement>('slot');
 const pause = $<HTMLButtonElement>('pause');
 const page = document.body.dataset;
+/** Set by the iPhone and Mac app before the page loads. */
+const app = (window as { emeraldApp?: 'phone' | 'mac' }).emeraldApp;
 const say = (text: string, stay = false) => {
   const repeated = status.textContent === text && status.getAnimations().length > 0;
   status.textContent = text;
@@ -34,37 +36,39 @@ const say = (text: string, stay = false) => {
 };
 const report = (e: unknown) => say(e instanceof Error ? e.message : 'Something went wrong.', true);
 
-const BUTTONS = ['A', 'B', 'L', 'R', 'Start', 'Select', 'Up', 'Down', 'Left', 'Right'] as const;
+const BUTTONS = ['A', 'B', 'Start', 'Select', 'Up', 'Down', 'Left', 'Right'] as const;
 type Button = (typeof BUTTONS)[number];
 const KEYS: Record<string, Button> = {
   ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right',
-  KeyX: 'A', KeyZ: 'B', KeyA: 'L', KeyS: 'R', Enter: 'Start', Backspace: 'Select',
+  KeyX: 'A', KeyZ: 'B', Enter: 'Start', Backspace: 'Select',
 };
 const PAD: readonly (readonly [number, Button])[] = [
-  [0, 'A'], [1, 'B'], [2, 'B'], [4, 'L'], [5, 'R'], [8, 'Select'], [9, 'Start'], [12, 'Up'], [13, 'Down'], [14, 'Left'], [15, 'Right'],
+  [0, 'A'], [1, 'B'], [2, 'B'], [8, 'Select'], [9, 'Start'], [12, 'Up'], [13, 'Down'], [14, 'Left'], [15, 'Right'],
 ];
 
 // The view looks for the game twice, because its memory can still move while a save opens. The cover stays up for both.
-const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200;
+const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200, AFTER_SAVE_MS = 1500, OFFLINE_MS = 5000;
 
 let gba: mGBAEmulator | null = null;
 let running = false;
 let paused = false;
+let emerald = false;
 let syncTimer = 0;
 let mine = false;
 let opening = false;
 let restart: (() => Promise<void>) | null = null;
+let cartridge: Uint8Array | null = null;
 const look: Look = loadLook();
 const view = $<HTMLCanvasElement>('view');
 const black = new Black();
 const camera = new DepthView(view, black, look);
-const loading = new Loading($('loading'), black, look, () => {
+const loading = new Loading($('loading'), black, () => {
   // Once the game runs, the view decides when to give up looking for it.
   if (startedAt !== Infinity) return;
   opening = false;
   say('This is taking too long. Reload the page to try again.', true);
 });
-const artReady = black.load().then(() => { $<HTMLOptionElement>('black-hero').hidden = !black.ready; });
+const artReady = black.load();
 const fromKeys = new Set<Button>(), fromPad = new Set<Button>(), down = new Set<Button>();
 const touch = new TouchPad($('pad'), () => applyInput());
 
@@ -72,10 +76,33 @@ async function persist(m: mGBAEmulator): Promise<void> {
   try { await m.FSSync(); } catch { say('Could not store your save in this browser. Use Download save now.', true); }
 }
 
+/** In the app these files are the only lasting copy, so the player has to know when one is not written. */
+let failing = false;
+async function store(name: string, data: Uint8Array | string): Promise<void> {
+  let kept = await keep(name, data);
+  if (!app) return;
+  if (!kept) { await new Promise((next) => setTimeout(next, 1500)); kept = await keep(name, data); }
+  if (kept !== failing) return;
+  failing = !kept;
+  say(kept ? 'Saving works again.' : 'Your progress is not being saved. Close the app and open it again.', !kept);
+}
+
+async function storePlace(m: mGBAEmulator): Promise<void> {
+  const auto = m.getAutoSaveState(), name = auto?.autoSaveStateName.split('/').pop();
+  if (auto && name) await store(name, auto.data);
+}
+
+/** Keeps this exact spot now. The emulator only announces the ones it takes on its own, so this one is stored here. */
+async function holdPlace(m: mGBAEmulator): Promise<boolean> {
+  if (!m.forceAutoSaveState()) return false;
+  await storePlace(m);
+  return true;
+}
+
 async function boot(): Promise<mGBAEmulator> {
   if (gba) return gba;
   if (!crossOriginIsolated) throw new Error('The emulator needs an isolated page. Start it with npm run dev.');
-  const url = `${location.origin}/emulator/mgba.wrapper.js`;
+  const url = new URL('/emulator/mgba.wrapper.js', location.href).href;
   const { default: create } = (await import(/* @vite-ignore */ url)) as { default: typeof mGBA };
   const loader = {
     canvas,
@@ -94,16 +121,17 @@ async function boot(): Promise<mGBAEmulator> {
   m.setCoreSettings({ autoSaveStateTimerIntervalSeconds: 10 });
   m.addCoreCallbacks({
     saveDataUpdatedCallback: () => {
+      unsaved = false;
+      savedAt = performance.now();
       clearTimeout(syncTimer);
       syncTimer = window.setTimeout(() => {
         void persist(m);
         const data = m.getSave(), name = m.saveName?.split('/').pop();
-        if (data && name) void keep(name, data);
+        if (data && name) void store(name, data);
       }, 400);
     },
     autoSaveStateCapturedCallback: () => {
-      const auto = m.getAutoSaveState(), name = auto?.autoSaveStateName.split('/').pop();
-      if (auto && name) void keep(name, auto.data);
+      void storePlace(m);
     },
     coreCrashedCallback: () => say('The game crashed. Load a save state or open the ROM again.', true),
   });
@@ -111,14 +139,112 @@ async function boot(): Promise<mGBAEmulator> {
   return m;
 }
 
+const wanted = (b: Button) => fromKeys.has(b) || fromPad.has(b) || touch.held.has(b);
+/** Buttons still held from before a screen changed. They count again once they have been let go. */
+const stale = new Set<Button>();
+const chosen = new Set<Button>();
+
 function applyInput(): void {
   if (!gba || !running) return;
+  const { chooser, start: menu } = camera, asking = chooser.open ? chooser : menu.open ? menu : null;
   for (const b of BUTTONS) {
-    const want = !loading.up && (fromKeys.has(b) || fromPad.has(b) || touch.held.has(b));
+    if (!wanted(b)) { stale.delete(b); chosen.delete(b); }
+    if (asking && !loading.up && wanted(b) && !stale.has(b) && !chosen.has(b)) { chosen.add(b); asking.press(b); }
+    const want = !loading.up && !asking && !stale.has(b) && wanted(b);
     if (want === down.has(b)) continue;
     if (want && b === 'A') { const reason = camera.stopsSurf(); if (reason) { say(reason); continue; } }
     if (want) { down.add(b); gba.buttonPress(b); } else { down.delete(b); gba.buttonUnpress(b); }
   }
+}
+
+/** Presses a button for the player: long enough for the game to notice, then a rest so the next press is a new one. */
+let tapping = false;
+function tap(b: Button): void {
+  if (tapping) return;
+  tapping = true;
+  gba?.buttonPress(b);
+  setTimeout(() => { gba?.buttonUnpress(b); setTimeout(() => { tapping = false; }, 90); }, 70);
+}
+
+/** Buttons held while the screen changes belong to the screen before. */
+function letGo(): void {
+  for (const b of BUTTONS) if (wanted(b)) stale.add(b);
+  touch.clear();
+}
+
+/** The emulator keeps the player's place every ten seconds. That waits until the story is on screen, or the title would replace it. */
+let keeping = false, unsaved = false, savedAt = 0;
+function stopKeeping(): void {
+  keeping = false;
+  gba?.setCoreSettings({ autoSaveStateEnable: false });
+}
+function keepPlace(): void {
+  if (!gba || !running || !cartridge) return;
+  if (keeping && (camera.opening || unsaved)) stopKeeping();
+  if (unsaved || !camera.travelling) return;
+  if (!keeping) { keeping = true; gba.setCoreSettings({ autoSaveStateEnable: true }); }
+  // CONTINUE opens this place, so it must never be older than the player's own save.
+  if (savedAt && performance.now() - savedAt > AFTER_SAVE_MS) { savedAt = 0; void holdPlace(gba); }
+}
+
+/** Adds ONLINE to the game's start menu, and lets CONTINUE go back to the exact spot. */
+function askStart(): void {
+  const { start: menu } = camera, now = running && emerald ? camera.menu() : null;
+  if (menu.open !== (now !== null)) {
+    letGo();
+    if (now) menu.begin(now, gba?.getAutoSaveState() != null); else menu.end();
+    applyInput();
+  }
+  const { choice } = menu;
+  if (!now?.ready || choice === null) return;
+  if (choice === 'online') { menu.choice = null; goOnline(); return; }
+  if (choice === 'back') { tap('B'); return; }
+  if (choice === 'resume') {
+    if (gba?.loadAutoSaveState()) { unsaved = false; return; }
+    if (now.kind) { menu.choice = 0; return; }
+    menu.choice = null;
+    say('That place could not be opened. Try a save slot in Settings.', true);
+    return;
+  }
+  if (now.item !== choice) { tap(now.item < choice ? 'Down' : 'Up'); return; }
+  // A new story must not take the place of an old one until the player saves it.
+  if (choice === (now.kind ? 1 : 0) && (now.kind || gba?.getAutoSaveState())) { unsaved = true; say('Save inside the game to keep this new story.'); }
+  tap('A');
+}
+
+let online = 0;
+/** Emerald's opening is meant to be seen as it is, so nothing covers it before the story starts. */
+let opened = false;
+function goOnline(): void {
+  if (!cartridge) return;
+  online = performance.now();
+  loading.show(cartridge);
+  loading.step('Online', 0);
+}
+
+function wear(next: Look): void {
+  Object.assign(look, next);
+  saveLook(look);
+  void store('hero.json', JSON.stringify(look));
+}
+
+/** Runs our own character screen while the game asks boy or girl, and gives the game its answer. */
+function askWho(): void {
+  const { chooser } = camera, gender = running && emerald ? camera.choosing() : null, asked = camera.on ? gender : null;
+  if (gender && !asked && look.slot !== gender) wear({ ...look, slot: gender });
+  chooser.fingers = 'touch' in page && !('controller' in page);
+  if (chooser.open !== (asked !== null)) {
+    letGo();
+    if (asked) chooser.begin(); else chooser.end();
+    page.choosing = String(asked !== null);
+    applyInput();
+  }
+  if (!asked) return;
+  const { answer, slot } = chooser;
+  if (asked !== slot) { tap(slot === 'girl' ? 'Down' : 'Up'); return; }
+  if (!answer) return;
+  if (look.art !== answer.art || look.slot !== answer.slot) wear(answer);
+  tap('A');
 }
 
 function pollPad(): void {
@@ -152,10 +278,19 @@ const open = (file: File) => once(async () => {
   mine = mine || await claimTab();
   restart = () => once(() => start(rom, false));
   await start(rom, true);
-  await shelve(file).catch(() => say('Playing, but this browser could not remember the game for next time'));
+  if (!app) await shelve(file).catch(() => say('Playing, but this browser could not remember the game for next time'));
 });
 
 async function carryOn(): Promise<void> {
+  if (app) {
+    loading.step('Reading your game', 0.1);
+    // The app sees this too, and opens the game again from its own server.
+    if (!crossOriginIsolated && location.protocol === 'emerald:') return;
+    const r = await fetch('/art/emerald.gba');
+    if (!r.ok) throw new Error('This copy of the app has no game inside. Build it again with npm run app.');
+    await open(new File([await r.arrayBuffer()], 'emerald.gba'));
+    return;
+  }
   const file = await lastGame();
   if (!file || running) return;
   mine = await claimTab();
@@ -165,6 +300,12 @@ async function carryOn(): Promise<void> {
 
 async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<void> {
   loading.step('Starting up', 0.3);
+  loading.show(null);
+  cartridge = supportsHero(rom) ? rom : null;
+  online = 0;
+  // The game before this one keeps going until the new one loads, and must not be saved over the player's place.
+  running = false;
+  stopKeeping();
   const info = await identify(rom);
   const m = await boot();
   loading.step('Finding your saves', 0.5);
@@ -177,17 +318,19 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<voi
   loading.step('Unpacking the artwork', 0.7);
   await artReady;
   if (look.art === 'black' && !black.ready) look.art = 'game';
-  const heroReady = info.code === 'BPEE' && supportsHero(rom);
-  const played = heroReady ? dress(rom, look) : rom;
-  source = heroReady ? rom : null;
+  emerald = info.code === 'BPEE' && supportsHero(rom);
   const name = `${info.code || 'GAME'}-${info.sha1.slice(0, 8)}.gba`;
-  await new Promise<void>((done) => { m.uploadRom(new File([played], name), done); });
-  const { gamePath, savePath, autosave } = m.filePaths(), found = resume && m.FS.analyzePath(`${autosave}/${name.replace('.gba', '_auto.ss')}`).exists;
-  m.setCoreSettings({ restoreAutoSaveStateOnLoad: found });
+  await new Promise<void>((done) => { m.uploadRom(new File([rom], name), done); });
+  const { gamePath, savePath, autosave } = m.filePaths(), found = resume && !cartridge && m.FS.analyzePath(`${autosave}/${name.replace('.gba', '_auto.ss')}`).exists;
+  // Emerald opens on its title, where CONTINUE brings the place back.
+  m.setCoreSettings({ restoreAutoSaveStateOnLoad: found, autoSaveStateEnable: !cartridge });
   const sharedSave = info.code === 'BPEE' && !info.label.endsWith('unmodified') ? `${savePath}/emerald-modded.sav` : undefined;
   // Browsers pause drawing in a hidden tab, so the cover has to be up before the game's own picture can appear.
   $('stage').dataset.finding = String(camera.on);
   if (!m.loadGame(`${gamePath}/${name}`, sharedSave)) throw new Error('The emulator could not start that game.');
+  opened = cartridge !== null;
+  unsaved = false;
+  savedAt = 0;
   running = true;
   startedAt = lostAt = performance.now();
   loading.step('Entering the world', 0.9);
@@ -253,12 +396,22 @@ $('save-state').addEventListener('click', () => {
   say(ok ? `Saved to slot ${n}` : 'Could not save that state');
   if (ok) {
     void persist(gba);
-    if (game) void keepFile(gba, `${game}.ss${n}`).then((safe) => { say(safe ? `Saved to slot ${n}, with a copy on your Mac` : `Saved to slot ${n}, in this browser only`); });
+    if (game) void keepFile(gba, `${game}.ss${n}`).then((safe) => { say(app ? (safe ? `Saved to slot ${n}` : 'Could not keep that save. Is this device full?') : safe ? `Saved to slot ${n}, with a copy on your Mac` : `Saved to slot ${n}, in this browser only`); });
   }
   canvas.focus();
 });
+let replacing = '';
 $('load-state').addEventListener('click', () => {
-  say(gba?.loadState(Number(slot.value)) ? `Loaded slot ${slot.value}` : `Slot ${slot.value} is empty`);
+  const n = slot.value;
+  if (cartridge && !keeping && gba?.getAutoSaveState() && replacing !== n) {
+    replacing = n;
+    say(`CONTINUE has your latest place. Press Load again to replace it with slot ${n}.`);
+    return;
+  }
+  replacing = '';
+  const ok = gba?.loadState(Number(n));
+  if (ok) unsaved = false;
+  say(ok ? `Loaded slot ${n}` : `Slot ${n} is empty`);
   canvas.focus();
 });
 $('download').addEventListener('click', () => {
@@ -270,6 +423,11 @@ $('download').addEventListener('click', () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
+$('stage').addEventListener('pointerdown', (e) => {
+  const box = view.getBoundingClientRect();
+  const { chooser, start: menu } = camera, asking = chooser.open ? chooser : menu.open ? menu : null;
+  if (asking && !loading.up) asking.touch((e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height);
+});
 function options(open: boolean): void {
   if (open) page.sheet = 'open'; else delete page.sheet;
   $('options').textContent = open ? 'Close' : 'Settings';
@@ -277,8 +435,9 @@ function options(open: boolean): void {
   touch.clear();
 }
 $('options').addEventListener('click', () => { options(!page.sheet); canvas.focus(); });
-const coarse = matchMedia('(pointer: coarse)');
-if (coarse.matches) page.touch = 'true';
+if (app) { page.app = page.touch = app; $('status').textContent = ''; document.title = 'Emerald'; }
+if (app === 'mac') page.controller = 'true';
+if (matchMedia('(pointer: coarse)').matches) page.touch = 'true';
 addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') { page.touch = 'true'; delete page.controller; } }, { capture: true });
 document.addEventListener('visibilitychange', () => { if (document.hidden) touch.clear(); });
 $('full').hidden = !document.fullscreenEnabled;
@@ -289,47 +448,20 @@ $<HTMLSelectElement>('filter').addEventListener('change', (e) => {
 });
 pollPad();
 
-let tick = 0;
-let source: Uint8Array<ArrayBuffer> | null = null;
-let dressed: Uint8Array<ArrayBuffer> | null = null;
-function showLook(): void {
-  for (const el of document.querySelectorAll<HTMLInputElement>('[data-part]')) el.value = look.colours[el.dataset.part as Part];
-  $<HTMLSelectElement>('art').value = look.art;
-  $('presets').hidden = $('colours').hidden = look.art !== 'recolour';
-  dressed = source ? dress(source, look) : null;
-  preview($<HTMLCanvasElement>('portrait'), look, tick, dressed, black);
-}
-$<HTMLSelectElement>('art').addEventListener('change', (e) => { look.art = (e.currentTarget as HTMLSelectElement).value as Art; changeLook(); canvas.focus(); });
-function changeLook(): void {
-  saveLook(look);
-  void keep('hero.json', JSON.stringify(look));
-  showLook();
-  if (dressed) camera.wear(dressed);
-}
-for (const el of document.querySelectorAll<HTMLInputElement>('[data-part]')) {
-  el.addEventListener('input', () => { look.colours[el.dataset.part as Part] = el.value; changeLook(); });
-  el.addEventListener('change', () => canvas.focus());
-}
-for (const [name, preset] of Object.entries(PRESETS)) {
-  const b = document.createElement('button');
-  b.textContent = name;
-  b.addEventListener('click', () => { Object.assign(look, structuredClone(preset)); changeLook(); canvas.focus(); });
-  $('presets').append(b);
-}
-setInterval(() => { tick++; if (!$('hero').hidden) preview($<HTMLCanvasElement>('portrait'), look, tick, dressed, black); }, 180);
 let sure = 0;
-$('title').addEventListener('click', (e) => {
+$('title').addEventListener('click', async (e) => {
   const b = e.currentTarget as HTMLButtonElement;
   clearTimeout(sure);
   if (b.dataset.sure) {
     delete b.dataset.sure;
     b.textContent = 'Title screen';
+    if (keeping && gba && !(await holdPlace(gba))) { say('Could not keep this spot, so nothing was changed. Try again.', true); return; }
     restart?.().catch(report);
     return;
   }
   b.dataset.sure = 'yes';
   b.textContent = 'Leave this spot?';
-  say('Save state first if you want to come back here.');
+  say(keeping ? 'CONTINUE brings you back to this spot.' : 'Save state first if you want to come back here.');
   sure = window.setTimeout(() => { delete b.dataset.sure; b.textContent = 'Title screen'; }, 4000);
 });
 
@@ -344,18 +476,17 @@ function drawView(): void {
   view.hidden = !(running && camera.draw());
   // The original picture sits underneath, so keep it covered until the 3D view has found the game.
   const searching = running && camera.searching;
+  if (!searching && camera.travelling) opened = false;
   if (searching && found) lostAt = performance.now();
   found = !searching;
-  if (running) $('stage').dataset.finding = String(searching && performance.now() - lostAt < (source ? 60_000 : 8000));
-  if (loading.up && running && performance.now() - startedAt > SETTLED && $('stage').dataset.finding !== 'true') { loading.step('Ready', 1); loading.leave(); }
-  const choice = running && source ? camera.choosing() : null;
-  if (choice && (choice !== look.slot || $('hero').hidden)) {
-    look.slot = choice;
-    changeLook();
-  }
-  $('hero').hidden = !choice;
+  if (running) $('stage').dataset.finding = String(searching && !opened && performance.now() - lostAt < (emerald ? 60_000 : 8000));
+  if (online && performance.now() - online > OFFLINE_MS) { online = 0; loading.leave(); }
+  if (!online && loading.up && running && performance.now() - startedAt > (opened ? 200 : SETTLED) && $('stage').dataset.finding !== 'true') { loading.step('Ready', 1); loading.leave(); }
+  askStart();
+  askWho();
+  keepPlace();
   requestAnimationFrame(drawView);
 }
 drawView();
 carryOn().catch(report);
-if (import.meta.env.DEV) Object.assign(window, { lab: { camera, loading } });
+if (import.meta.env.DEV) Object.assign(window, { lab: { camera, loading, game: () => gba } });
