@@ -15,6 +15,7 @@ final class Host: NSObject, WKNavigationDelegate {
     let frame = UIView()
     private let files = GameFiles()
     private let log = Logger(subsystem: "com.thannlab.emerald", category: "game")
+    private let online = Online()
     private var server: PhoneServer?
     private var servedPort: Int?
     private var game: WKWebView?
@@ -28,7 +29,7 @@ final class Host: NSObject, WKNavigationDelegate {
         open()
     }
 
-    @objc private func wake() { server?.wake() }
+    @objc private func wake() { server?.wake(); online.wake() }
 
     private func open() {
         trouble?.removeFromSuperview()
@@ -68,13 +69,14 @@ final class Host: NSObject, WKNavigationDelegate {
     }
 
     private func openFromServer() {
-        let server = PhoneServer(files: files)
+        let server = PhoneServer(files: files) { [weak self] in self?.open() }
         self.server = server
         let configuration = Self.configuration()
         configuration.websiteDataStore = .nonPersistent()
         let view = show(configuration)
         server.start { [weak self, weak server] port in
             self?.servedPort = port.map(Int.init)
+            self?.online.port = port.map(Int.init)
             guard let port, let cookie = server?.cookie else {
                 self?.fail("the phone server did not start")
                 return
@@ -101,6 +103,8 @@ final class Host: NSObject, WKNavigationDelegate {
 
     private func show(_ configuration: WKWebViewConfiguration) -> WKWebView {
         game?.removeFromSuperview()
+        online.leave()
+        configuration.userContentController.add(online, name: Online.name)
         let view = WKWebView(frame: frame.bounds, configuration: configuration)
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.isOpaque = false
@@ -113,6 +117,7 @@ final class Host: NSObject, WKNavigationDelegate {
         #endif
         frame.addSubview(view)
         game = view
+        online.page = view
         return view
     }
 
@@ -138,6 +143,7 @@ final class Host: NSObject, WKNavigationDelegate {
 
     /// iOS ends the page when memory runs out. The game saves its place every ten seconds, so opening it again carries on.
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+        online.leave()
         endings = endings.filter { $0.timeIntervalSinceNow > -120 } + [.now]
         if endings.count < 4 { view.reload() } else { fail("iOS keeps ending the game") }
     }

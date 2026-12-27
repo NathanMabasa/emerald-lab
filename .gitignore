@@ -15,3 +15,4 @@ saves/
 .env*
 .DS_Store
 .claude/settings.local.json
+ios/Emerald/App/Assets.xcassets/AppIcon.appiconset/icon.png

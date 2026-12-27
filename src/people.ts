@@ -15,6 +15,9 @@ const SCREEN_W = 240, SCREEN_H = 160, ACROSS = 10, UP = 11, DOWN = 6, INVISIBLE 
 const SIZES = new Set([16, 32, 64]);
 const signed = (v: number) => (v << 16) >> 16;
 
+/** Boy and girl, on foot and on the bike. */
+const HEROES = { boy: [0, 1], girl: [89, 90] } as const, FACINGS = { down: 1, up: 2, left: 3, right: 4 } as const, RUNNING = 9;
+
 export class People {
   private readonly pictures = new Map<string, ImageData | null>();
   private m!: Live;
@@ -44,15 +47,38 @@ export class People {
     }
     const group = u8[save + 4] ?? 0, number = u8[save + 5] ?? 0, header = wram + HEADER;
     this.place(found, here, map, save, header, group, number, 0, 0, save + TEMPLATES);
-    const joins = this.host(u32[(header + 12) >> 2] ?? 0), count = joins ? Math.min(8, u32[joins >> 2] ?? 0) : 0, list = count ? this.host(u32[(joins + 4) >> 2] ?? 0) : 0, across = map.width - 15, down = map.height - 14;
+    for (const { group: g, number: i, other, ox, oy } of this.touching(map)) this.place(found, here, map, save, other, g, i, ox, oy, null);
+    return found;
+  }
+
+  /** How far a map's corner is from this map's, in squares, when the two are the same or touch. */
+  where(memory: Live, map: MapView, group: number, number: number): [number, number] | null {
+    this.m = memory;
+    const { u8, u32, wram, iwram } = memory, save = (u32[(iwram + SAVE) >> 2] ?? 0) - 0x02000000 + wram;
+    if (save < wram || save > wram + 0x3c000) return null;
+    if (u8[save + 4] === group && u8[save + 5] === number) return [0, 0];
+    const next = this.touching(map).find((t) => t.group === group && t.number === number);
+    return next ? [next.ox, next.oy] : null;
+  }
+
+  /** Emerald's own hero in any pose. */
+  hero(memory: Live, slot: 'boy' | 'girl', gait: string, way: keyof typeof FACINGS, step: number): ImageData | null {
+    this.m = memory;
+    const facing = FACINGS[way], still = facing === 2 ? 1 : facing > 2 ? 2 : 0, run = gait === 'run' ? RUNNING : 0;
+    return this.picture(HEROES[slot][gait === 'bike' ? 1 : 0], facing, run + (step ? 3 + still * 2 + step - 1 : still));
+  }
+
+  private touching(map: MapView): { group: number; number: number; other: number; ox: number; oy: number }[] {
+    const { u8, u32, wram, rom } = this.m, header = wram + HEADER, joins = this.host(u32[(header + 12) >> 2] ?? 0), count = joins ? Math.min(8, u32[joins >> 2] ?? 0) : 0;
+    const list = count ? this.host(u32[(joins + 4) >> 2] ?? 0) : 0, across = map.width - 15, down = map.height - 14, found = [];
     for (let n = 0; list && n < count; n++) {
-      const at = list + n * 12, way = u8[at] ?? 0, slide = (u32[(at + 4) >> 2] ?? 0) | 0, g = u8[at + 8] ?? 0, i = u8[at + 9] ?? 0;
+      const at = list + n * 12, way = u8[at] ?? 0, slide = (u32[(at + 4) >> 2] ?? 0) | 0, group = u8[at + 8] ?? 0, number = u8[at + 9] ?? 0;
       if (way < 1 || way > 4) continue;
-      const maps = this.host(u32[(memory.rom + MAPS + g * 4) >> 2] ?? 0), other = maps && this.host(u32[(maps + i * 4) >> 2] ?? 0), layout = other && this.host(u32[other >> 2] ?? 0);
+      const maps = this.host(u32[(rom + MAPS + group * 4) >> 2] ?? 0), other = maps && this.host(u32[(maps + number * 4) >> 2] ?? 0), layout = other && this.host(u32[other >> 2] ?? 0);
       if (!layout) continue;
       const wide = u32[layout >> 2] ?? 0, tall = u32[(layout + 4) >> 2] ?? 0;
       const [ox, oy] = way === 1 ? [slide, down] : way === 2 ? [slide, -tall] : way === 3 ? [-wide, slide] : [across, slide];
-      this.place(found, here, map, save, other, g, i, ox, oy, null);
+      found.push({ group, number, other, ox, oy });
     }
     return found;
   }
@@ -81,13 +107,13 @@ export class People {
     }
   }
 
-  private picture(kind: number, facing: number): ImageData | null {
-    const key = `${kind}:${facing}`, known = this.pictures.get(key);
+  private picture(kind: number, facing: number, pose?: number): ImageData | null {
+    const key = `${kind}:${facing}:${pose ?? ''}`, known = this.pictures.get(key);
     if (known !== undefined) return known;
     const { u8, u16, u32, rom } = this.m, info = kind < KINDS ? this.host(u32[(rom + GRAPHICS + kind * 4) >> 2] ?? 0) : 0;
     let image: ImageData | null = null;
     const w = info ? u16[(info + 8) >> 1] ?? 0 : 0, h = info ? u16[(info + 10) >> 1] ?? 0 : 0, still = ((u8[info + 12] ?? 0) & 0x40) !== 0;
-    const frames = info ? this.host(u32[(info + 28) >> 2] ?? 0) : 0, frame = still ? 0 : facing === 2 ? 1 : facing > 2 ? 2 : 0, art = frames ? this.host(u32[(frames + frame * 8) >> 2] ?? 0) : 0;
+    const frames = info ? this.host(u32[(info + 28) >> 2] ?? 0) : 0, frame = pose ?? (still ? 0 : facing === 2 ? 1 : facing > 2 ? 2 : 0), art = frames ? this.host(u32[(frames + frame * 8) >> 2] ?? 0) : 0;
     if (art && SIZES.has(w) && SIZES.has(h)) {
       const tag = u16[(info + 2) >> 1] ?? 0;
       let paint = 0;

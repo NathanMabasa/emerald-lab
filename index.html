@@ -3,8 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <link rel="icon" href="data:," />
-    <title>ROM Lab</title>
+    <link rel="icon" type="image/png" href="/icon.png" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <title>Emerald</title>
   </head>
   <body>
     <header>
@@ -19,30 +20,52 @@
     </section>
     <main id="stage" data-filter="sharp"><canvas id="screen" width="240" height="160" tabindex="0" aria-label="Game screen"></canvas><canvas id="view" hidden></canvas></main>
     <div id="pad" role="group" aria-label="Game controls">
-      <div class="steer" data-zone="steer"><div class="cross" data-part-of-pad="cross"><i data-lights="Up"></i><i data-lights="Left"></i><i data-lights="Right"></i><i data-lights="Down"></i></div></div>
+      <div class="steer" data-zone="steer"><div class="cross" data-part-of-pad="cross"><svg viewBox="0 0 120 120" aria-hidden="true">
+        <defs>
+          <linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4b5058" /><stop offset="1" stop-color="#2b2f35" /></linearGradient>
+          <radialGradient id="dish"><stop offset="0" stop-color="#23262b" /><stop offset="1" stop-color="#3b4047" /></radialGradient>
+        </defs>
+        <path class="side" d="M46 6h28a6 6 0 0 1 6 6v28h28a6 6 0 0 1 6 6v28a6 6 0 0 1-6 6H80v28a6 6 0 0 1-6 6H46a6 6 0 0 1-6-6V80H12a6 6 0 0 1-6-6V46a6 6 0 0 1 6-6h28V12a6 6 0 0 1 6-6z" transform="translate(0 5)" />
+        <path class="face" d="M46 6h28a6 6 0 0 1 6 6v28h28a6 6 0 0 1 6 6v28a6 6 0 0 1-6 6H80v28a6 6 0 0 1-6 6H46a6 6 0 0 1-6-6V80H12a6 6 0 0 1-6-6V46a6 6 0 0 1 6-6h28V12a6 6 0 0 1 6-6z" />
+        <circle cx="60" cy="60" r="13" fill="url(#dish)" />
+        <path class="arrow" data-lights="Up" d="M60 15l8 12H52z" /><path class="arrow" data-lights="Down" d="M60 105l8-12H52z" />
+        <path class="arrow" data-lights="Left" d="M15 60l12-8v16z" /><path class="arrow" data-lights="Right" d="M105 60l-12-8v16z" />
+      </svg></div></div>
       <div class="act" data-zone="act">
         <button type="button" tabindex="-1" class="b" data-part-of-pad="B" data-lights="B">B</button>
         <button type="button" tabindex="-1" class="a" data-part-of-pad="A" data-lights="A">A</button>
       </div>
       <div class="small">
-        <button type="button" tabindex="-1" data-zone="Select" data-lights="Select">Select</button>
-        <button type="button" tabindex="-1" data-zone="Start" data-lights="Start">Menu</button>
+        <button type="button" tabindex="-1" data-zone="Select" data-lights="Select">SELECT</button>
+        <button type="button" tabindex="-1" data-zone="Start" data-lights="Start">START</button>
       </div>
     </div>
     </div>
-    <button type="button" id="options" aria-controls="sheet" aria-expanded="false">Settings</button>
-    <footer id="sheet">
-      <button id="pause" class="needs-game" disabled>Pause</button>
-      <label>Speed <select id="speed"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option></select></label>
-      <label>Slot <select id="slot"><option>1</option><option>2</option><option>3</option></select></label>
-      <button id="save-state" class="needs-game" disabled>Save state</button>
-      <button id="load-state" class="needs-game" disabled>Load state</button>
-      <button id="title" class="needs-game" disabled>Title screen</button>
-      <button id="download" class="needs-game" disabled>Download save</button>
-      <label>View <select id="camera"><option value="3d">3D world</option><option value="depth">Flat with light</option><option value="classic">Classic</option></select></label>
-      <label>Time <select id="time"><option value="auto">Real time</option><option value="7">Sunrise</option><option value="12">Day</option><option value="18">Sunset</option><option value="23">Night</option></select></label>
-      <label>Screen <select id="filter"><option value="sharp">Sharp</option><option value="soft">Soft</option><option value="lcd">LCD grid</option></select></label>
-      <button id="full" class="needs-game" disabled>Full screen</button>
+    <button type="button" id="options" aria-label="Settings" aria-controls="sheet" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9" /><circle cx="16" cy="7" r="2.6" /><circle cx="8" cy="17" r="2.6" /></svg>
+      <span>Done</span>
+    </button>
+    <footer id="sheet" aria-label="Settings">
+      <h2 class="heading">Settings</h2>
+      <section>
+        <h2 class="alone">Save slots</h2>
+        <h2 class="shared">Online</h2>
+        <p class="shared">Your place is saved as you play. Log in again to carry on from the same spot.</p>
+        <ul id="slots" class="alone"></ul>
+        <div class="more">
+          <button id="title" class="needs-game" disabled>Title screen</button>
+          <button id="pause" class="needs-game" disabled>Pause</button>
+          <button id="download" class="needs-game" disabled>Download save</button>
+          <button id="full" class="needs-game" disabled>Full screen</button>
+        </div>
+      </section>
+      <section>
+        <h2>Game</h2>
+        <div class="line"><span>Speed</span><select id="speed"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option></select></div>
+        <div class="line"><span>View</span><select id="camera"><option value="3d">3D</option><option value="depth">Flat</option><option value="classic">Classic</option></select></div>
+        <div class="line alone"><span>Time</span><select id="time"><option value="auto">Real</option><option value="7">Dawn</option><option value="12">Day</option><option value="18">Dusk</option><option value="23">Night</option></select></div>
+        <div class="line"><span>Picture</span><select id="filter"><option value="sharp">Sharp</option><option value="soft">Soft</option><option value="lcd">Retro</option></select></div>
+      </section>
       <p class="keys">Arrows move, X is A, Z is B, Enter is Start, Backspace is Select. Hold Space to fast-forward. Controllers work too.</p>
       <p id="details"></p>
     </footer>

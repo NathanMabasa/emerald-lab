@@ -1,3 +1,5 @@
+import { type Friend, type Place } from './friend';
+import { Font } from './font';
 import { type Air, type Light, Sky } from './sky';
 import { Ambience } from './ambience';
 import { type Menu, StartMenu } from './start';
@@ -66,6 +68,9 @@ export class DepthView {
   private readonly shop = new Shop();
   readonly chooser: Chooser;
   readonly start = new StartMenu();
+  friend: Friend | null = null;
+  private readonly tags = new Map<string, ImageData>();
+  private readonly font = new Font();
   private readonly ambience = new Ambience();
   private shownAt = 0;
   private drawnAt = -Infinity;
@@ -174,7 +179,7 @@ export class DepthView {
     return this.notice.text;
   }
 
-  private tell(text: string): void { this.notice = { text, at: performance.now() }; }
+  tell(text: string): void { this.notice = { text, at: performance.now() }; }
 
   private memory() { const { u8, u16, u32 } = this, { wram, rom, vram } = this.hw as Hardware; return { u8, u16, u32, wram, rom, vram }; }
 
@@ -286,7 +291,7 @@ export class DepthView {
     const look = () => {
       const map = this.findMap();
       if (!map || !standing) this.drawGround(colours);
-      return { map, actors: map && standing ? [...this.beyond(colours, map), ...this.actors(colours, false)] : [] };
+      return { map, actors: map && standing ? [...this.beyond(colours, map), ...this.visitor(colours, map), ...this.actors(colours, false)] : [] };
     };
     let { map, actors } = look();
     // The game runs on its own thread; if it scrolled while we were reading, read again so the ground and the people stay in step.
@@ -569,6 +574,73 @@ export class DepthView {
       }
       return { image, x, y, w, h, shadow: h === 32 && w <= 32 };
     });
+  }
+
+  /** What the other player needs to know about this one, or null while there is nothing to show. */
+  place(): Place | null {
+    if (!this.hw || this.callback !== ON_MAP) return null;
+    const { iwram, wram } = this.hw, base = (p: number) => (this.u32[(iwram + p) >> 2] ?? 0) - 0x02000000 + wram, save = base(SAVE_POINTER), owner = base(SETTINGS_POINTER), hero = this.hero();
+    if (!hero || save < wram || save > wram + 0x3c000 || owner < wram || owner > wram + 0x3f000) return null;
+    const signed = (at: number) => ((this.u16[at >> 1] ?? 0) << 16) >> 16;
+    return { name: this.named(owner), art: this.look.art, slot: this.look.slot, map: [this.u8[save + 4] ?? 0, this.u8[save + 5] ?? 0], x: signed(save), y: signed(save + 2), way: hero.way, gait: hero.gait, mon: hero.gait === 'swim' ? this.ride().dex : 0 };
+  }
+
+  private named(at: number): string {
+    let name = '';
+    for (let n = 0; n < 7; n++) {
+      const c = this.u8[at + n] ?? 0xff;
+      if (c === 0xff) break;
+      name += c >= 0xbb && c <= 0xd4 ? String.fromCharCode(c - 0xbb + 65) : c >= 0xd5 && c <= 0xee ? String.fromCharCode(c - 0xd5 + 97) : c >= 0xa1 && c <= 0xaa ? String(c - 0xa1) : ' ';
+    }
+    return name.trim() || 'FRIEND';
+  }
+
+  /** The other player, standing in the same world. */
+  private visitor(colours: Uint32Array, map: MapView): Actor[] {
+    const { friend, u8, u16, u32 } = this, hw = this.hw as Hardware;
+    if (!friend) return [];
+    const { place } = friend, live = { u8, u16, u32, ...hw }, offset = this.people.where(live, map, place.map[0], place.map[1]);
+    if (!offset) return [];
+    const { x, y, step } = friend.at(performance.now()), swims = place.gait === 'swim', black = place.art === 'black' && this.black.ready, pose = swims ? 0 : step;
+    const across = x + offset[0] - map.heroX, down = y + offset[1] - map.heroY;
+    if (Math.abs(across) > 14 || down < -14 || down > 9) return [];
+    const drawn = black ? this.black.walker(place.slot, place.gait, place.way, pose) : this.people.hero(live, place.slot, place.gait, place.way, pose);
+    if (!drawn) return [];
+    const rider = this.square(drawn), image = swims && place.mon ? this.afloat({ dex: place.mon, shiny: false, name: '', metres: 1 }, place.way, rider) : this.whole(rider);
+    if (!image) return [];
+    const bank = (u16[(hw.wram + SPRITES + (u8[hw.wram + AVATAR + 4] ?? 0) * SPRITE_SIZE + 4) >> 1] ?? 0) >> 12;
+    this.follow(image, bank, colours);
+    this.tag(image, place.name, swims ? 8 : 20);
+    const foot = map.top + down * 16 + 16;
+    return [{ image, x: map.left + across * 16 - 24, y: swims ? foot - 2 - WATERLINE : foot - 64, w: 64, h: 64, shadow: !swims, size: (swims ? SWIM_SIZE : 1) * (black ? HERO_SIZE : 1), person: true }];
+  }
+
+  /** A picture of a person, made 32 by 32 if the game's is narrower. */
+  private square(from: ImageData): ImageData {
+    if (from.width === 32) return from;
+    const image = new ImageData(32, 32), edge = (32 - from.width) >> 1;
+    for (let y = 0; y < from.height; y++) image.data.set(from.data.subarray(y * from.width * 4, (y + 1) * from.width * 4), (y * 32 + edge) * 4);
+    return image;
+  }
+
+  private whole(person: ImageData): ImageData {
+    const image = new ImageData(64, 64);
+    for (let y = 0; y < 32; y++) image.data.set(person.data.subarray(y * 128, y * 128 + 128), ((y + 32) * 64 + 16) * 4);
+    return image;
+  }
+
+  private tag(image: ImageData, name: string, top: number): void {
+    let words = this.tags.get(name);
+    if (!words) {
+      const c = Object.assign(document.createElement('canvas'), { width: 64, height: 16 }), g = c.getContext('2d', { willReadFrequently: true }), { rom } = this.hw as Hardware;
+      if (!g) return;
+      this.font.write(g, this.u8, rom, name, Math.max(0, Math.round((64 - this.font.width(this.u8, rom, name)) / 2)), 0, 1, '#fff', '#303850');
+      words = g.getImageData(0, 0, 64, 16);
+      this.tags.clear();
+      this.tags.set(name, words);
+    }
+    const px = new Uint32Array(image.data.buffer), ink = new Uint32Array(words.data.buffer);
+    for (let i = 0; i < ink.length; i++) if (ink[i]) px[top * 64 + i] = ink[i] ?? 0;
   }
 
   private watchWater(next: Water): void {

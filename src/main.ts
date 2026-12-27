@@ -3,6 +3,9 @@ import type mGBA from '@thenick775/mgba-wasm';
 import type { mGBAEmulator } from '@thenick775/mgba-wasm';
 import { Black } from './black';
 import { DepthView } from './depth';
+import { Online } from './online';
+import { letter } from './letters';
+import { careful, choices, when } from './settings';
 import { type Look, loadLook, saveLook, supportsHero } from './hero';
 import { Loading } from './loading';
 import { identify, readRom } from './rom';
@@ -19,8 +22,8 @@ const canvas = $<HTMLCanvasElement>('screen');
 const picker = $<HTMLInputElement>('rom');
 const status = $('status');
 const speed = $<HTMLSelectElement>('speed');
-const slot = $<HTMLSelectElement>('slot');
 const pause = $<HTMLButtonElement>('pause');
+const slots = $('slots');
 const page = document.body.dataset;
 /** Set by the iPhone and Mac app before the page loads. */
 const app = (window as { emeraldApp?: 'phone' | 'mac' }).emeraldApp;
@@ -47,15 +50,19 @@ const PAD: readonly (readonly [number, Button])[] = [
 ];
 
 // The view looks for the game twice, because its memory can still move while a save opens. The cover stays up for both.
-const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200, AFTER_SAVE_MS = 1500, OFFLINE_MS = 5000;
+const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200, AFTER_SAVE_MS = 1500, JOIN_MS = 60_000;
+/** Emerald time: one clock for everyone online, two hours ahead of UTC, wherever they are and whatever their Time setting says. */
+const SHARED_ZONE = 2;
 
 let gba: mGBAEmulator | null = null;
 let running = false;
 let paused = false;
 let emerald = false;
+let lettered = false;
 let syncTimer = 0;
 let mine = false;
 let opening = false;
+let missing = false;
 let restart: (() => Promise<void>) | null = null;
 let cartridge: Uint8Array | null = null;
 const look: Look = loadLook();
@@ -212,14 +219,43 @@ function askStart(): void {
   tap('A');
 }
 
-let online = 0;
+const online = new Online((text) => camera.tell(text));
+let joining = false;
+let joinTimer = 0;
 /** Emerald's opening is meant to be seen as it is, so nothing covers it before the story starts. */
 let opened = false;
 function goOnline(): void {
-  if (!cartridge) return;
-  online = performance.now();
+  if (!cartridge || joining) return;
+  joining = true;
   loading.show(cartridge);
-  loading.step('Online', 0);
+  loading.step('Online', 0.35);
+  joinTimer = window.setTimeout(() => { leaveOnline(); say('Game Center did not answer. Check your internet and try again.'); }, JOIN_MS);
+  // Signing in to Apple can take a while, and that is the player's time.
+  online.signingIn = () => clearTimeout(joinTimer);
+  void online.join().then((problem) => {
+    if (!joining) return;
+    clearTimeout(joinTimer);
+    joining = false;
+    loading.leave();
+    if (problem !== null) { if (problem) say(problem); return; }
+    loading.step('Online', 1);
+    camera.tell(`You are online. It is ${emeraldTime()} Emerald time.`);
+    // Back to where the player last was, or into a new story if there is none.
+    if (camera.start.open) camera.start.choice = gba?.getAutoSaveState() ? 'resume' : camera.menu()?.kind ? 0 : camera.start.choice ?? 0;
+  });
+}
+
+function emeraldTime(): string { return new Date(Date.now() + SHARED_ZONE * 3_600_000).toISOString().slice(11, 16); }
+
+/** Whether CONTINUE would bring the player back to this spot. */
+function safe(): boolean { return !unsaved && (keeping || !camera.travelling); }
+
+function leaveOnline(): void {
+  const cover = joining;
+  clearTimeout(joinTimer);
+  joining = false;
+  online.leave();
+  if (cover) loading.leave();
 }
 
 function wear(next: Look): void {
@@ -302,7 +338,7 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<voi
   loading.step('Starting up', 0.3);
   loading.show(null);
   cartridge = supportsHero(rom) ? rom : null;
-  online = 0;
+  leaveOnline();
   // The game before this one keeps going until the new one loads, and must not be saved over the player's place.
   running = false;
   stopKeeping();
@@ -317,8 +353,9 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<voi
   }
   loading.step('Unpacking the artwork', 0.7);
   await artReady;
-  if (look.art === 'black' && !black.ready) look.art = 'game';
+  if (look.art === 'black' && !black.ready) { look.art = 'game'; missing = true; }
   emerald = info.code === 'BPEE' && supportsHero(rom);
+  if (emerald && !lettered) { lettered = true; letter($('sheet'), rom); letter($('options'), rom); }
   const name = `${info.code || 'GAME'}-${info.sha1.slice(0, 8)}.gba`;
   await new Promise<void>((done) => { m.uploadRom(new File([rom], name), done); });
   const { gamePath, savePath, autosave } = m.filePaths(), found = resume && !cartridge && m.FS.analyzePath(`${autosave}/${name.replace('.gba', '_auto.ss')}`).exists;
@@ -342,8 +379,10 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean): Promise<voi
   pause.textContent = 'Pause';
   m.setFastForwardMultiplier(Number(speed.value));
   for (const el of document.querySelectorAll<HTMLButtonElement>('.needs-game')) el.disabled = false;
+  showSlots();
   $('details').textContent = `${info.label}. Code ${info.code}, revision ${info.revision}, SHA-1 ${info.sha1}${info.headerOk ? '' : ', header checksum is wrong'}`;
-  say(found ? 'Playing from where you left off' : 'Playing');
+  if (missing) say('The new artwork could not be opened, so you have the original look for now. Close the app and open it again.', true);
+  else say(found ? 'Playing from where you left off' : 'Playing');
   canvas.focus();
 }
 
@@ -390,30 +429,51 @@ pause.addEventListener('click', () => {
   pause.textContent = paused ? 'Resume' : 'Pause';
   canvas.focus();
 });
-$('save-state').addEventListener('click', () => {
+const SLOTS = [1, 2, 3] as const;
+const slotTimes = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem('slot-times') ?? '{}') as Record<string, number>; } catch { return {}; } };
+function filled(n: number): boolean {
+  const game = gba?.gameName?.split('/').pop()?.replace('.gba', '');
+  return Boolean(gba && game && gba.FS.analyzePath(`${gba.filePaths().saveStatePath}/${game}.ss${n}`).exists);
+}
+function saveSlot(n: number): void {
   if (!gba) return;
-  const n = slot.value, ok = gba.saveState(Number(n)), game = gba.gameName?.split('/').pop()?.replace('.gba', '');
-  say(ok ? `Saved to slot ${n}` : 'Could not save that state');
-  if (ok) {
-    void persist(gba);
-    if (game) void keepFile(gba, `${game}.ss${n}`).then((safe) => { say(app ? (safe ? `Saved to slot ${n}` : 'Could not keep that save. Is this device full?') : safe ? `Saved to slot ${n}, with a copy on your Mac` : `Saved to slot ${n}, in this browser only`); });
-  }
+  if (cartridge && camera.opening) { say('Start playing first, then save your spot.'); return; }
+  const ok = gba.saveState(n), game = gba.gameName?.split('/').pop()?.replace('.gba', '');
+  if (!ok) { say('Could not save here. Try again.'); return; }
+  void persist(gba);
+  localStorage.setItem('slot-times', JSON.stringify({ ...slotTimes(), [n]: Date.now() }));
+  showSlots();
+  if (game) void keepFile(gba, `${game}.ss${n}`).then((safe) => { say(app ? (safe ? `Saved to slot ${n}` : 'Could not keep that save. Is this device full?') : safe ? `Saved to slot ${n}, with a copy on your Mac` : `Saved to slot ${n}, in this browser only`); });
+}
+function loadSlot(n: number): void {
+  if (!gba?.loadState(n)) { say(`Slot ${n} could not be opened.`); return; }
+  unsaved = false;
+  options(false);
+  say(`Loaded slot ${n}`);
   canvas.focus();
-});
-let replacing = '';
-$('load-state').addEventListener('click', () => {
-  const n = slot.value;
-  if (cartridge && !keeping && gba?.getAutoSaveState() && replacing !== n) {
-    replacing = n;
-    say(`CONTINUE has your latest place. Press Load again to replace it with slot ${n}.`);
-    return;
-  }
-  replacing = '';
-  const ok = gba?.loadState(Number(n));
-  if (ok) unsaved = false;
-  say(ok ? `Loaded slot ${n}` : `Slot ${n} is empty`);
-  canvas.focus();
-});
+}
+for (const n of SLOTS) {
+  const row = document.createElement('li'), words = document.createElement('p'), name = document.createElement('b'), note = document.createElement('small');
+  const button = (text: string) => Object.assign(document.createElement('button'), { type: 'button', textContent: text }), save = button('Save'), load = button('Load');
+  name.textContent = `Slot ${n}`;
+  save.setAttribute('aria-label', `Save to slot ${n}`);
+  load.setAttribute('aria-label', `Load slot ${n}`);
+  load.className = 'load';
+  words.append(name, note);
+  row.append(words, save, load);
+  slots.append(row);
+  careful(save, 'Replace?', () => filled(n), () => saveSlot(n));
+  careful(load, () => (safe() ? 'Leave here?' : 'Lose progress?'), () => !cartridge || keeping || unsaved || Boolean(gba?.getAutoSaveState()), () => loadSlot(n));
+}
+function showSlots(): void {
+  const times = slotTimes();
+  [...slots.children].forEach((row, k) => {
+    const n = k + 1, has = filled(n), at = times[n], note = row.querySelector('small'), [save, load] = row.querySelectorAll('button');
+    if (note) note.textContent = !has ? 'Empty' : at ? when(at) : 'Saved';
+    if (save) save.disabled = !running;
+    if (load) load.disabled = !has;
+  });
+}
 $('download').addEventListener('click', () => {
   const data = gba?.getSave();
   if (!data) { say('Save inside the game first.'); return; }
@@ -428,10 +488,17 @@ $('stage').addEventListener('pointerdown', (e) => {
   const { chooser, start: menu } = camera, asking = chooser.open ? chooser : menu.open ? menu : null;
   if (asking && !loading.up) asking.touch((e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height);
 });
+/** On a phone the panel covers the game, so the game waits behind it. */
+let waiting = false;
 function options(open: boolean): void {
   if (open) page.sheet = 'open'; else delete page.sheet;
-  $('options').textContent = open ? 'Close' : 'Settings';
+  $('options').setAttribute('aria-label', open ? 'Close settings' : 'Settings');
   $('options').setAttribute('aria-expanded', String(open));
+  if (open) showSlots();
+  const wait = open && Boolean(page.touch) && running && !paused;
+  if (wait && !waiting) gba?.pauseGame();
+  if (!wait && waiting && !paused) gba?.resumeGame();
+  waiting = wait;
   touch.clear();
 }
 $('options').addEventListener('click', () => { options(!page.sheet); canvas.focus(); });
@@ -439,7 +506,13 @@ if (app) { page.app = page.touch = app; $('status').textContent = ''; document.t
 if (app === 'mac') page.controller = 'true';
 if (matchMedia('(pointer: coarse)').matches) page.touch = 'true';
 addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') { page.touch = 'true'; delete page.controller; } }, { capture: true });
-document.addEventListener('visibilitychange', () => { if (document.hidden) touch.clear(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  touch.clear();
+  // Closing the game must bring the player back to this very spot, not one from ten seconds ago.
+  if (keeping && gba) void holdPlace(gba);
+});
+$('loading').addEventListener('click', () => { if (joining) leaveOnline(); });
 $('full').hidden = !document.fullscreenEnabled;
 $('full').addEventListener('click', () => { $('play').requestFullscreen().catch(() => say('Full screen is not available here.')); canvas.focus(); });
 $<HTMLSelectElement>('filter').addEventListener('change', (e) => {
@@ -448,22 +521,12 @@ $<HTMLSelectElement>('filter').addEventListener('change', (e) => {
 });
 pollPad();
 
-let sure = 0;
-$('title').addEventListener('click', async (e) => {
-  const b = e.currentTarget as HTMLButtonElement;
-  clearTimeout(sure);
-  if (b.dataset.sure) {
-    delete b.dataset.sure;
-    b.textContent = 'Title screen';
-    if (keeping && gba && !(await holdPlace(gba))) { say('Could not keep this spot, so nothing was changed. Try again.', true); return; }
-    restart?.().catch(report);
-    return;
-  }
-  b.dataset.sure = 'yes';
-  b.textContent = 'Leave this spot?';
-  say(keeping ? 'CONTINUE brings you back to this spot.' : 'Save state first if you want to come back here.');
-  sure = window.setTimeout(() => { delete b.dataset.sure; b.textContent = 'Title screen'; }, 4000);
-});
+careful($<HTMLButtonElement>('title'), () => (safe() ? 'Leave this spot?' : 'Lose what is not saved?'), () => true, () => void backToTitle().catch(report));
+async function backToTitle(): Promise<void> {
+  options(false);
+  if (keeping && gba && !(await holdPlace(gba))) { say('Could not keep this spot, so nothing was changed. Try again.', true); return; }
+  await restart?.();
+}
 
 $<HTMLSelectElement>('camera').addEventListener('change', (e) => { const v = (e.currentTarget as HTMLSelectElement).value; camera.on = v !== 'classic'; camera.solid3d = v === '3d'; canvas.focus(); });
 $<HTMLSelectElement>('time').addEventListener('change', (e) => {
@@ -471,6 +534,9 @@ $<HTMLSelectElement>('time').addEventListener('change', (e) => {
   camera.sky.hour = v === 'auto' ? 'auto' : Number(v);
   canvas.focus();
 });
+choices(speed, 'Speed', false);
+for (const [id, name] of [['camera', 'View'], ['time', 'Time of day'], ['filter', 'Picture']] as const) choices($<HTMLSelectElement>(id), name);
+
 let lostAt = 0, found = true, startedAt = Infinity;
 function drawView(): void {
   view.hidden = !(running && camera.draw());
@@ -480,13 +546,16 @@ function drawView(): void {
   if (searching && found) lostAt = performance.now();
   found = !searching;
   if (running) $('stage').dataset.finding = String(searching && !opened && performance.now() - lostAt < (emerald ? 60_000 : 8000));
-  if (online && performance.now() - online > OFFLINE_MS) { online = 0; loading.leave(); }
-  if (!online && loading.up && running && performance.now() - startedAt > (opened ? 200 : SETTLED) && $('stage').dataset.finding !== 'true') { loading.step('Ready', 1); loading.leave(); }
+  if (!joining && loading.up && running && performance.now() - startedAt > (opened ? 200 : SETTLED) && $('stage').dataset.finding !== 'true') { loading.step('Ready', 1); loading.leave(); }
   askStart();
   askWho();
   keepPlace();
+  if (online.on) online.share(camera.travelling ? camera.place() : null, performance.now());
+  camera.friend = online.friend;
+  camera.sky.shared = online.on ? SHARED_ZONE : null;
+  document.body.dataset.online = String(online.on);
   requestAnimationFrame(drawView);
 }
 drawView();
 carryOn().catch(report);
-if (import.meta.env.DEV) Object.assign(window, { lab: { camera, loading, game: () => gba } });
+if (import.meta.env.DEV) Object.assign(window, { lab: { camera, loading, online, game: () => gba } });

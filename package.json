@@ -9,6 +9,7 @@
     "prebuild": "node scripts/sync-emulator.mjs",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "test": "node --test 'tests/*.test.ts'",
     "app": "npm run build && node scripts/app.mjs"
   },
   "dependencies": {

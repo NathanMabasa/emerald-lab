@@ -85,5 +85,6 @@ export class TouchPad {
 
   private show(): void {
     for (const el of this.root.querySelectorAll<HTMLElement>('[data-lights]')) el.toggleAttribute('data-held', this.held.has(el.dataset.lights as TouchButton));
+    this.part('cross').dataset.way = ([...this.held].find((b) => WAYS.has(b)) ?? '').toLowerCase();
   }
 }

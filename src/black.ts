@@ -24,12 +24,14 @@ export class Black {
   async load(): Promise<void> {
     try {
       const r = await fetch('/art/black.pack', { headers: { 'x-rom-lab': '1' }, signal: AbortSignal.timeout(20_000) });
-      if (!r.ok || !r.body) return;
-      const data = new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+      if (!r.ok) return;
+      const raw = new Uint8Array(await r.arrayBuffer()), packed = raw[0] === 0x1f && raw[1] === 0x8b;
+      // The app carries it unpacked. Only the browser version still has to unpack it.
+      const data = packed ? new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) : raw;
       let at = SPECIES * MON + HERO * 2;
       for (let n = 0; n < SPECIES; n++) { this.starts.push(at); at += 1 + PALETTE * 2 + 3 * (data[at] ?? 0) ** 2; }
       if (data.length === at) this.data = data;
-    } catch { /* no pack: keep the original artwork */ }
+    } catch (e) { console.error('New artwork did not load', e); }
   }
 
   mon(dex: number, back: boolean, shiny: boolean): Figure | null {

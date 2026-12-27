@@ -32,6 +32,8 @@ const FORECAST: Weather[] = ['clear', 'clear', 'rain', 'clear', 'fog', 'clear', 
 
 export class Sky {
   hour: number | 'auto' = 'auto';
+  /** Hours ahead of UTC everyone's clock follows while playing together. Null uses this device's own time. */
+  shared: number | null = null;
   weather: Weather | 'auto' = 'auto';
   private light: Light = INDOORS;
   private readonly amount: Record<Exclude<Weather, 'clear'>, number> = { rain: 0, fog: 0, snow: 0 };
@@ -41,10 +43,10 @@ export class Sky {
   update(now: number, outdoors: boolean): Air {
     const dt = Math.min(0.1, (now - this.last) / 1000), ease = 1 - Math.exp(-dt * 2.2), clock = new Date();
     this.last = now;
-    const hour = this.hour === 'auto' ? clock.getHours() + clock.getMinutes() / 60 : this.hour;
+    const hour = this.shared !== null ? (clock.getUTCHours() + clock.getUTCMinutes() / 60 + this.shared + 24) % 24 : this.hour === 'auto' ? clock.getHours() + clock.getMinutes() / 60 : this.hour;
     const target = outdoors ? lightAt(hour) : INDOORS;
     this.light = blend(this.light, target, ease);
-    const current = !outdoors ? 'clear' : this.weather === 'auto' ? FORECAST[Math.floor(Date.now() / SPELL) % FORECAST.length] : this.weather;
+    const current = !outdoors ? 'clear' : this.weather === 'auto' || this.shared !== null ? FORECAST[Math.floor(Date.now() / SPELL) % FORECAST.length] : this.weather;
     for (const k of ['rain', 'fog', 'snow'] as const) this.amount[k] += ((k === current ? 1 : 0) - this.amount[k]) * ease;
     const overcast = Math.max(this.amount.rain, this.amount.fog, this.amount.snow * 0.6);
     return { ...this.light, tint: this.light.tint.map((v, i) => v * mix(1, i === 2 ? 0.88 : 0.76, overcast)) as Light['tint'], shadow: this.light.shadow * (1 - overcast * 0.75), calm: 1 - overcast, ...this.amount };

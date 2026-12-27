@@ -13,8 +13,11 @@ final class PhoneServer: @unchecked Sendable {
     private var hearing: Set<ObjectIdentifier> = []
     private static let most = 32, patience = 10.0
     private var ready: (@MainActor (UInt16?) -> Void)?
+    private var misses = 0
+    /// Called when the page's port is gone for good. Another app may hold it by now, so the page must not go back there.
+    private let lost: @MainActor () -> Void
 
-    init(files: GameFiles) { self.files = files }
+    init(files: GameFiles, lost: @escaping @MainActor () -> Void) { self.files = files; self.lost = lost }
 
     var cookie: HTTPCookie? {
         HTTPCookie(properties: [
@@ -56,6 +59,7 @@ final class PhoneServer: @unchecked Sendable {
             switch state {
             case .ready:
                 port = listener.port?.rawValue
+                misses = 0
                 tell(port)
             case .failed:
                 listener.cancel()
@@ -79,6 +83,13 @@ final class PhoneServer: @unchecked Sendable {
 
     private func failed() {
         guard port != nil else { return tell(nil) }
+        misses += 1
+        guard misses < 3 else {
+            port = nil
+            let lost = lost
+            DispatchQueue.main.async { lost() }
+            return
+        }
         queue.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard let self, port != nil, listener == nil else { return }
             listen()
