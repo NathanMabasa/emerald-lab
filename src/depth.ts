@@ -59,6 +59,8 @@ const TASKS = 0x5e00, TASK_SIZE = 0x28, ASK_GENDER = 0x08030dc9, ASK_NAME = 0x08
 const TRUCK = [25, 40] as const, SCRIPT = 0xe40, SCRIPT_SIZE = 0x74, SCRIPT_STATE = 0xe38, SCRIPT_OVER = 2, START_MENU = 0x0809fa35, TEAM = 0x244e9, COMMANDS = 0x081db67c, COMMANDS_END = 0x081dba08;
 /** An empty stretch at the end of the cartridge. Only the running copy is written to, never the file. */
 const SPARE = 0xf00000;
+/** Where the running game puts SAVE in its START menu, and the instruction that does nothing instead. */
+const ADDS_SAVE = 0x09f518, SAVE_ROW = [0x2005, 0xf7ff, 0xffc9] as const, NOTHING = 0x46c0;
 
 interface Square { x: number; top: number }
 interface Hardware { rom: number; io: number; iwram: number; wram: number; palette: number; vram: number; oam: number }
@@ -162,6 +164,20 @@ export class DepthView {
     if (!this.hw || !this.travelling) return false;
     for (let at = this.hw.iwram + TASKS, n = 0; n < 16; n++, at += TASK_SIZE) if (this.u8[at + 4] === 1 && this.u32[at >> 2] === START_MENU) return true;
     return false;
+  }
+
+  /** The seconds on the game's own play clock, which stand still when the game does. */
+  get clock(): number {
+    if (!this.hw) return 0;
+    const { iwram, wram } = this.hw, at = (this.u32[(iwram + SETTINGS_POINTER) >> 2] ?? 0) - 0x02000000 + wram;
+    return at >= wram && at <= wram + 0x3f000 ? this.u8[at + 0x11] ?? 0 : 0;
+  }
+
+  /** Online keeps the player's place by itself, so its START menu has no SAVE. Only the running copy changes, never the ROM file. */
+  dropSave(): void {
+    if (!this.hw) return;
+    const at = (this.hw.rom + ADDS_SAVE) >> 1;
+    if (SAVE_ROW.every((code, i) => this.u16[at + i] === code)) this.u16.fill(NOTHING, at, at + SAVE_ROW.length);
   }
 
   /** True while a new story waits in the moving truck, before anything has happened in it. */

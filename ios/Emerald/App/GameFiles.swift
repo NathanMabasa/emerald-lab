@@ -60,7 +60,7 @@ struct GameFiles: Sendable {
     }
 
     private static func isSave(_ name: String) -> Bool {
-        name.wholeMatch(of: #/BPEE-[0-9a-f]{8}(\.ss[0-9]|(-online)?(_auto\.ss|\.sav)|-online_lost\.ss)|emerald-(modded|online)\.sav|hero\.json/#) != nil
+        name.wholeMatch(of: #/BPEE-[0-9a-f]{8}(\.ss[0-9]|(-online)?(_auto\.ss|\.sav)|-online_(lost|last)\.ss)|emerald-(modded|online)\.sav|hero\.json/#) != nil
     }
 
     private func read(_ file: URL) -> Answer {

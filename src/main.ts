@@ -50,7 +50,7 @@ const PAD: readonly (readonly [number, Button])[] = [
 ];
 
 // The view looks for the game twice, because its memory can still move while a save opens. The cover stays up for both.
-const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200, AFTER_SAVE_MS = 1500, JOIN_MS = 60_000, ENTER_MS = 60_000, PLACED_MS = 400, SETTLE_MS = 6000, MOST_TRIES = 4;
+const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200, AFTER_SAVE_MS = 1500, JOIN_MS = 60_000, ENTER_MS = 60_000, PLACED_MS = 400, SETTLE_MS = 6000, MOST_TRIES = 4, ALIVE_BEATS = 4;
 /** Emerald time: one clock for everyone online, two hours ahead of UTC, wherever they are and whatever their Time setting says. */
 const SHARED_ZONE = 2;
 /** How much faster the game runs while it is only getting somewhere behind the loading screen. */
@@ -247,6 +247,10 @@ let enterSeen = 0, waited = 0, placedAt = 0;
 let mayKeep = true;
 /** The kept place would not open, and whether the player has been told and wants a new story. */
 let lost = false, startOver = false;
+/** The last place would not open: the copy from the last good visit is being fetched, or is in use. */
+let rescue: 'fetching' | 'used' | null = null;
+let putBack: (() => void) | null = null;
+let proving: { name: string; data: Uint8Array; clock: number; beats: number } | null = null;
 /** True once the online player stands in their own story, past the first questions. */
 let home = false;
 let missed: string[] = [];
@@ -256,6 +260,7 @@ let opened = false;
 function goOnline(): void {
   if (!cartridge || joining) return;
   joining = true;
+  say('');
   loading.show(cartridge);
   loading.step('Online', 0.35);
   joinTimer = window.setTimeout(() => { leaveOnline(); say('Game Center did not answer. Check your internet and try again.'); }, JOIN_MS);
@@ -279,10 +284,15 @@ function enter(now: number): void {
   waited += frame;
   if (waited > ENTER_MS) { goBack('The online story took too long to open. Nothing was changed. Try again.'); return; }
   if (entering === 'back') {
-    if (!camera.callback) return;
+    if (!camera.callback || rescue === 'fetching') return;
     if (!placedAt && gba.loadAutoSaveState()) { placedAt = now; return; }
-    if (placedAt && !camera.opening) { if (now - placedAt > PLACED_MS) { mayKeep = true; arrive(); } return; }
-    if (!placedAt || now - placedAt > AFTER_SAVE_MS) { entering = 'new'; lost = true; void setAside(gba); }
+    if (placedAt && !camera.opening) { if (now - placedAt > PLACED_MS) { mayKeep = true; if (!rescue) prove(gba); arrive(); } return; }
+    if (placedAt && now - placedAt <= AFTER_SAVE_MS) return;
+    if (!rescue) { rescue = 'fetching'; void fetchLast(gba); return; }
+    putBack?.();
+    rescue = putBack = null;
+    entering = 'new';
+    lost = true;
     return;
   }
   loading.step('Online', Math.min(0.95, 0.5 + waited / (ENTER_MS * 2)));
@@ -296,10 +306,36 @@ function enter(now: number): void {
   tap(!menu && waited % 2000 < 1000 ? 'Start' : 'A');
 }
 
-/** A place that will not open is kept under another name before anything may be written over it. */
-async function setAside(m: mGBAEmulator): Promise<void> {
+/** Sets a place that will not open aside, then puts the copy from the last good visit there instead. */
+async function fetchLast(m: mGBAEmulator): Promise<void> {
   const place = m.getAutoSaveState(), name = place?.autoSaveStateName.split('/').pop();
-  mayKeep = !place || !name || (await keep(name.replace('_auto.ss', '_lost.ss'), place.data));
+  if (!place || !name) { rescue = 'used'; return; }
+  const bad = new Uint8Array(place.data), path = `${m.filePaths().autosave}/${name}`;
+  const safe = await keep(name.replace('_auto.ss', '_lost.ss'), bad), last = safe ? await recall(name.replace('_auto.ss', '_last.ss')) : null;
+  const data = last ? new Uint8Array(await last.arrayBuffer()) : null;
+  if (entering !== 'back' || rescue !== 'fetching') return;
+  if (!safe) { goBack('Your online story could not be opened or copied, so nothing was changed. Free up some space and try again.'); return; }
+  mayKeep = true;
+  putBack = () => m.FS.writeFile(path, bad);
+  if (data) m.FS.writeFile(path, data);
+  placedAt = 0;
+  rescue = 'used';
+}
+
+function prove(m: mGBAEmulator): void {
+  const place = m.getAutoSaveState(), name = place?.autoSaveStateName.split('/').pop();
+  if (place && name) proving = { name: name.replace('_auto.ss', '_last.ss'), data: new Uint8Array(place.data), clock: camera.clock, beats: 0 };
+}
+
+/** Copies the place this visit opened, once the game's own clock shows that it really runs. */
+function proveOpened(): void {
+  if (!proving || !home || !camera.travelling) return;
+  const { clock } = camera;
+  if (clock === proving.clock) return;
+  proving.clock = clock;
+  if (++proving.beats < ALIVE_BEATS) return;
+  void keep(proving.name, proving.data);
+  proving = null;
 }
 
 /** Leaves online for the title screen, with the online story as it was last kept. */
@@ -308,7 +344,7 @@ function goBack(why: string): void {
   void restart?.().then(() => say(why, true)).catch(report);
 }
 
-const greet = () => camera.tell(`You are online. It is ${emeraldTime()} Emerald time.`);
+const greet = () => camera.tell(rescue ? 'Your last spot could not be opened, so you are back where you last came online.' : lost ? 'Your last spot could not be opened, so this is your last save from the START menu.' : `You are online. It is ${emeraldTime()} Emerald time.`);
 
 function arrive(): void {
   // A story that already has its Pokemon came from the player's own save.
@@ -355,7 +391,7 @@ function askStarter(): void {
   // Closing the game right after choosing must not lose the choice.
   savedAt = performance.now();
   home = true;
-  startOver = false;
+  startOver = lost = false;
   greet();
   page.choosing = 'false';
   applyInput();
@@ -525,7 +561,7 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean, where: typeo
   savedAt = 0;
   running = true;
   startedAt = lostAt = performance.now();
-  if (away) { entering = m.getAutoSaveState() ? 'back' : 'new'; enterSeen = performance.now(); waited = placedAt = 0; mayKeep = entering === 'new'; lost = home = false; }
+  if (away) { entering = m.getAutoSaveState() ? 'back' : 'new'; enterSeen = performance.now(); waited = placedAt = 0; mayKeep = entering === 'new'; lost = home = false; rescue = putBack = proving = null; }
   if (!away) loading.step('Entering the world', 0.9);
   page.playing = 'true';
   options(null);
@@ -714,6 +750,7 @@ function drawView(): void {
   found = !searching;
   if (running) $('stage').dataset.finding = String(searching && !opened && performance.now() - lostAt < (emerald ? 60_000 : 8000));
   if (!joining && !entering && loading.up && running && performance.now() - startedAt > (opened ? 200 : SETTLED) && $('stage').dataset.finding !== 'true') { loading.step('Ready', 1); loading.leave(); }
+  if (running && world === 'online') { camera.dropSave(); proveOpened(); }
   enter(performance.now());
   // Restarting Emerald by its own buttons would show a title that belongs to neither story.
   if (world === 'online' && home && !entering && !opening && camera.titled) { home = false; void restart?.().catch(report); }
