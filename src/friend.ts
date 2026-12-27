@@ -32,13 +32,17 @@ export function readPlace(text: unknown): Place | null {
 
 /** Milliseconds a square takes, as in the game. */
 const PACE = { walk: 267, run: 133, bike: 100, swim: 133 } as const;
-const JUMP = 3;
+const JUMP = 5;
+/** Messages never come perfectly evenly. Taking a little longer over each square keeps them walking until the next one. */
+const LATE_MS = 120;
 
 export class Friend {
   place: Place;
   private from: { x: number; y: number };
   private began = -Infinity;
   private takes = 1;
+  private pace = 0;
+  private heard = -Infinity;
   private steps = 0;
 
   constructor(place: Place) { this.place = place; this.from = { x: place.x, y: place.y }; }
@@ -49,7 +53,11 @@ export class Friend {
       this.steps++;
       this.from = same && far <= JUMP ? { x: here.x, y: here.y } : { x: next.x, y: next.y };
       this.began = now;
-      this.takes = Math.max(1, PACE[next.gait] * Math.min(far, JUMP));
+      // Bikes speed up, and the other player may have set their game faster, so their own rhythm decides.
+      const usual = PACE[next.gait], gap = Math.min(usual * 2, now - this.heard);
+      this.pace = this.pace ? this.pace * 0.7 + gap * 0.3 : usual;
+      this.heard = now;
+      this.takes = Math.min(usual, this.pace) + LATE_MS;
     }
     this.place = next;
   }

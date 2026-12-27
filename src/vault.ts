@@ -19,17 +19,19 @@ export function keepFile(m: mGBAEmulator, name: string): Promise<boolean> {
   return keep(name, m.FS.readFile(placeOf(m, name)) as Uint8Array);
 }
 
-/** The newer copy wins, whichever side it is on. */
-export async function restore(m: mGBAEmulator): Promise<void> {
+/** The newer copy wins, whichever side it is on. Returns what could not be read, because that is not the same as having no save. */
+export async function restore(m: mGBAEmulator): Promise<string[]> {
+  const missed: string[] = [];
   let kept: { name: string; at: number }[];
-  try { kept = await (await fetch('/saves/', { headers: HEADERS })).json() as typeof kept; } catch { return; }
+  try { kept = await (await fetch('/saves/', { headers: HEADERS })).json() as typeof kept; } catch { return ['everything']; }
   for (const { name, at } of kept.filter((k) => !k.name.endsWith('.json'))) {
     const path = placeOf(m, name), here = m.FS.analyzePath(path).exists ? Number(m.FS.stat(path).mtime) : 0;
     if (here >= at - 1000) continue;
     const r = await recall(name);
-    if (!r) continue;
+    if (!r) { missed.push(name); continue; }
     m.FS.writeFile(path, new Uint8Array(await r.arrayBuffer()));
     m.FS.utime(path, at, at);
   }
   await m.FSSync();
+  return missed;
 }

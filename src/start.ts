@@ -1,10 +1,10 @@
 import { Font } from './font';
 
-/** Emerald's own start menu with ONLINE added. The other rows are the game's picture of them, so names, times and fades stay its own. */
+/** Emerald's own start menu with ONLINE added, and SETTINGS for everything but the story. The other rows are the game's picture of them, so names, times and fades stay its own. */
 type G = CanvasRenderingContext2D;
 /** What the game's menu is doing: how many of its rows exist, which one is lit, and whether it is listening. */
 export interface Menu { kind: number; item: number; ready: boolean }
-export type Choice = number | 'online' | 'resume' | 'back';
+export type Choice = number | 'online' | 'settings' | 'resume' | 'back';
 interface Row { choice: Choice; from: number; tall: number; text?: string }
 interface Source { u8: Uint8Array; rom: number; frame: number; pixel: (x: number, y: number) => number; colours: Uint32Array }
 
@@ -19,12 +19,12 @@ export class StartMenu {
   choice: Choice | null = null;
   open = false;
 
-  /** resume is true when there is a place to go back to that the game's own save does not hold. */
-  begin({ kind, item }: Menu, resume: boolean): void {
+  /** resume is true when there is a place to go back to that the game's own save does not hold. Emerald's own OPTION stays in its START menu while playing, so one row here is enough. */
+  begin({ kind, item }: Menu, resume: boolean, settings: boolean): void {
     const count = kind + 2, own: Row[] = Array.from({ length: count }, (_, n) => (kind ? { choice: n, from: n ? FIRST + (n - 1) * ROW : 0, tall: n ? ROW : FIRST } : { choice: n, from: n * ROW, tall: ROW }));
     if (kind && resume && own[0]) own[0].choice = 'resume';
     const options = own.pop();
-    this.rows = [...(!kind && resume ? [{ choice: 'resume' as const, from: 0, tall: ROW, text: 'CONTINUE' }] : []), ...own, { choice: 'online', from: 0, tall: ROW, text: 'ONLINE' }, ...(options ? [options] : [])];
+    this.rows = [...(!kind && resume ? [{ choice: 'resume' as const, from: 0, tall: ROW, text: 'CONTINUE' }] : []), ...own, { choice: 'online', from: 0, tall: ROW, text: 'ONLINE' }, ...(settings ? [{ choice: 'settings' as const, from: 0, tall: ROW, text: 'SETTINGS' }] : options ? [options] : [])];
     const before = this.rows.findIndex((r) => r.choice === item);
     this.at = item && before > 0 ? before : 0;
     this.choice = null;

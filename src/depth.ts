@@ -5,6 +5,8 @@ import { Ambience } from './ambience';
 import { type Menu, StartMenu } from './start';
 import type { Black, Gait, Way } from './black';
 import { Chooser } from './chooser';
+import { bringHome, handOver } from './newcomer';
+import { Starter } from './starter';
 import type { Art, Look, Slot } from './hero';
 import { Battle } from './battle';
 import { openMirageIsland } from './mirage';
@@ -53,6 +55,11 @@ const STEPS: Record<Way, readonly [number, number]> = { up: [0, -1], down: [0, 1
 interface Hero { float: number; tile: number; bank: number; way: Way; step: number; gait: Gait }
 const TASKS = 0x5e00, TASK_SIZE = 0x28, ASK_GENDER = 0x08030dc9, ASK_NAME = 0x08030fd5, CHOSEN = 6, MENU_OPENS = 0x0802fba5, MENU_LISTENS = 0x0803024d, MENU_ENDS = 0x080305a4, UNFADED = 0x37714, FADED = 0x37b14;
 
+/** The truck every new story begins in, and the script the game is running. */
+const TRUCK = [25, 40] as const, SCRIPT = 0xe40, SCRIPT_SIZE = 0x74, SCRIPT_STATE = 0xe38, SCRIPT_OVER = 2, START_MENU = 0x0809fa35, TEAM = 0x244e9, COMMANDS = 0x081db67c, COMMANDS_END = 0x081dba08;
+/** An empty stretch at the end of the cartridge. Only the running copy is written to, never the file. */
+const SPARE = 0xf00000;
+
 interface Square { x: number; top: number }
 interface Hardware { rom: number; io: number; iwram: number; wram: number; palette: number; vram: number; oam: number }
 
@@ -70,6 +77,7 @@ export class DepthView {
   private readonly shop = new Shop();
   readonly chooser: Chooser;
   readonly start = new StartMenu();
+  readonly starter: Starter;
   friend: Friend | null = null;
   private readonly tags = new Map<string, ImageData>();
   private readonly font = new Font();
@@ -104,6 +112,7 @@ export class DepthView {
     this.battle = new Battle(black, look);
     this.roster = new Roster(black);
     this.chooser = new Chooser(black, look);
+    this.starter = new Starter(black);
     out.width = W * SCALE;
     out.height = H * SCALE;
   }
@@ -142,8 +151,46 @@ export class DepthView {
   /** True on the title, intro, start menu, ending and a restart: nothing there is a place to come back to. */
   get opening(): boolean { return !this.callback || OPENINGS.some(([from, to]) => this.callback >= from && this.callback < to); }
 
+  /** True on Emerald's own intro and title screen. */
+  get titled(): boolean { return [OPENINGS[1], OPENINGS[2]].some(([from, to]) => this.callback >= from && this.callback < to); }
+
   /** True once the story is on screen, with a place worth coming back to. */
   get travelling(): boolean { return this.callback === ON_MAP; }
+
+  /** True while the player has the game's own START menu open on the map. */
+  get resting(): boolean {
+    if (!this.hw || !this.travelling) return false;
+    for (let at = this.hw.iwram + TASKS, n = 0; n < 16; n++, at += TASK_SIZE) if (this.u8[at + 4] === 1 && this.u32[at >> 2] === START_MENU) return true;
+    return false;
+  }
+
+  /** True while a new story waits in the moving truck, before anything has happened in it. */
+  get arriving(): boolean {
+    if (!this.hw || !this.travelling) return false;
+    const { iwram, wram } = this.hw, save = (this.u32[(iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000 + wram;
+    return save >= wram && save <= wram + 0x3c000 && this.u8[save + 4] === TRUCK[0] && this.u8[save + 5] === TRUCK[1];
+  }
+
+  /** True when the player could walk: no scene, message or script is holding them. */
+  get free(): boolean { return this.travelling && !this.u8[(this.hw as Hardware).iwram + CONTROLS_LOCKED] && this.u8[(this.hw as Hardware).iwram + SCRIPT_STATE] === SCRIPT_OVER; }
+
+  /** How many Pokemon the player carries. */
+  get team(): number { return this.hw ? this.u8[this.hw.wram + TEAM] ?? 0 : 0; }
+
+  /** Has the game itself take a new online player home, and then give them their Pokemon and kit there. */
+  settle(starter: number): void { this.perform(this.arriving ? bringHome(starter, this.look.slot) : handOver(starter)); }
+
+  private perform(script: Uint8Array): void {
+    const { iwram, rom } = this.hw as Hardware, at = iwram + SCRIPT;
+    this.u8.set(script, rom + SPARE);
+    this.u8.fill(0, at, at + SCRIPT_SIZE);
+    this.u32[(at + 8) >> 2] = 0x08000000 + SPARE;
+    this.u32[(at + 92) >> 2] = COMMANDS;
+    this.u32[(at + 96) >> 2] = COMMANDS_END;
+    this.u8[at + 1] = 1;
+    // The game may look at any moment, so it is told to start only once everything is in place.
+    this.u8[iwram + SCRIPT_STATE] = 0;
+  }
 
   private drawStart(ctx: CanvasRenderingContext2D): boolean {
     const hw = this.hw as Hardware, { u8, u32, u16 } = this, settings = hw.wram + (u32[(hw.iwram + SETTINGS_POINTER) >> 2] ?? 0) - 0x02000000, scrolled = u16[(hw.io >> 1) + 9] ?? 0;
@@ -263,6 +310,8 @@ export class DepthView {
     if (!this.hw) return false;
     const page = this.start.open ? this.out.getContext('2d') : null;
     if (page) return this.drawStart(page);
+    const first = this.starter.open ? this.out.getContext('2d') : null;
+    if (first) { this.starter.draw(first, { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw }, performance.now()); return true; }
     if (!this.on) { if (this.callback === ON_MAP) this.weather(performance.now()); return false; }
     const io = this.hw.io >> 1, dispcnt = this.u16[io] ?? 0;
     const ctx = this.out.getContext('2d');

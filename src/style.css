@@ -87,12 +87,12 @@ body:not([data-online='true']) .shared, [data-online='true'] .alone { display: n
 [data-touch][data-playing] header .button { pointer-events: auto; }
 [data-touch][data-playing] #status { position: absolute; top: 100%; left: 50%; flex: none; width: max-content; max-width: calc(100% - 32px); translate: -50% 8px; padding: 8px 14px; border-radius: 8px; background: #131a17e6; opacity: 0; }
 [data-touch][data-playing] #status[data-stay] { opacity: 1; }
-[data-touch][data-playing] #options { display: grid; place-items: center; position: absolute; z-index: 4; top: calc(var(--top) + 8px); right: calc(var(--right) + 14px); width: 44px; height: 44px; min-height: 0; padding: 0; border-radius: 22px; background: linear-gradient(#565b64, #343940); color: #d5dae1; box-shadow: inset 0 1.5px 0 #ffffff40, 0 0 0 1.5px #14161a, 0 4px 0 1.5px #14161a; }
-#options svg { width: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-#options span { display: none; }
-[data-touch][data-sheet] #options { right: calc(max(var(--right), 14px) + 8px); width: auto; padding: 0 18px; border-radius: 0; background: #1b2338; color: #f2f6fa; border-top: 3px solid #4aa8ff; box-shadow: 4px 4px 0 #0007; }
-[data-sheet] #options svg { display: none; }
-[data-sheet] #options span { display: block; }
+/* Nothing sits over the game while it is played. This key comes with the START menu. */
+[data-touch][data-playing]:is([data-resting='true'], [data-sheet]) #options { display: grid; place-items: center; position: absolute; z-index: 4; top: calc(var(--top) + 8px); right: calc(var(--right) + 14px); height: 44px; min-height: 0; padding: 0 12px; border-radius: 0; background: #1b2338; color: #f2f6fa; border-top: 3px solid #4aa8ff; box-shadow: 4px 4px 0 #0007; }
+[data-touch][data-sheet] #options { right: calc(max(var(--right), 14px) + 8px); padding: 0 18px; }
+#options[data-sure] { background: #a83a3a; }
+body:not([data-sheet]) #options .done, [data-sheet] #options :is(.alone, .shared) { display: none; }
+[data-touch][data-sheet='title'] :is(.for-rest, #title), [data-touch][data-sheet='rest'] .for-title { display: none !important; }
 [data-touch] #sheet { display: none; }
 [data-touch][data-sheet] #sheet { display: flex; position: absolute; z-index: 2; inset: 0; align-content: start; padding: calc(var(--top) + 60px) calc(max(var(--right), 14px) + 8px) calc(var(--bottom) + 14px) calc(max(var(--left), 14px) + 8px); overflow: auto; background: #070b14cc; user-select: text; -webkit-user-select: text; }
 [data-touch][data-sheet] #sheet .heading { display: block; position: absolute; top: calc(var(--top) + 18px); left: calc(max(var(--left), 14px) + 8px); font-size: 20px; }
@@ -117,8 +117,8 @@ body:not([data-online='true']) .shared, [data-online='true'] .alone { display: n
 .cross[data-way='left'] { transform: perspective(400px) rotateY(-9deg); }
 .cross[data-way='right'] { transform: perspective(400px) rotateY(9deg); }
 .act { right: 0; bottom: 12%; width: calc(var(--round) * 2.1 + 30px); height: calc(var(--round) * 1.7 + 30px); }
-#pad .act button { width: var(--round); height: var(--round); border-radius: 50%; background: radial-gradient(circle at 50% 28%, #b07be8, #7a45bd 62%, #5f3299); box-shadow: inset 0 2px 1px #ffffff66, inset 0 -3px 6px #2d124f80, 0 0 0 2px #1b1226, 0 5px 0 2px #1b1226, 0 10px 14px #0008; font: 800 27px/1 ui-rounded, system-ui, sans-serif; color: #f3eaff; text-shadow: 0 -1.5px 0 #3b1a63; pointer-events: none; }
-#pad .act button[data-held] { translate: 0 4px; background: radial-gradient(circle at 50% 40%, #8f58cf, #64359f 70%); box-shadow: inset 0 3px 6px #2d124f, 0 0 0 2px #1b1226, 0 1px 0 2px #1b1226; color: #fff; }
+#pad .act button { width: var(--round); height: var(--round); border-radius: 50%; background: linear-gradient(#3a4c78, #1b2338); box-shadow: inset 0 0 0 2.5px #4aa8ff, inset 0 4px 0 #ffffff1f, 0 0 0 2px #0d1220, 0 5px 0 2px #0d1220, 0 10px 14px #0008; font: 800 27px/1 ui-rounded, system-ui, sans-serif; color: #f2f6fa; text-shadow: 0 -1.5px 0 #0d1220; pointer-events: none; }
+#pad .act button[data-held] { translate: 0 4px; background: #4aa8ff; box-shadow: inset 0 3px 6px #1b233880, 0 0 0 2px #0d1220, 0 1px 0 2px #0d1220; color: #10192c; text-shadow: none; }
 #pad .a { right: 15px; top: 15px; }
 #pad .b { left: 15px; bottom: 15px; }
 .small { position: absolute; top: 12px; left: 50%; translate: -50% 0; display: flex; gap: 10px; }
@@ -136,7 +136,7 @@ body:not([data-online='true']) .shared, [data-online='true'] .alone { display: n
   [data-touch][data-playing]:not([data-controller]) #pad { position: absolute; inset: var(--top) var(--edge-right) var(--bottom) var(--edge-left); pointer-events: none; }
   /* The notch sits halfway up the side, so buttons in the corners can go beside it. */
   [data-touch] { --edge-left: calc(var(--left) * 0.4); --edge-right: calc(var(--right) * 0.4); }
-  [data-touch][data-playing]:not([data-sheet]) #options { right: calc(var(--edge-right) + 14px); }
+  [data-touch][data-playing]:not([data-sheet]) #options { top: calc(var(--top) + 66px); right: calc(var(--edge-right) + 10px); }
   [data-touch] #stage { background: #000; }
   #pad :is(.steer, .act, .small button) { pointer-events: auto; }
   .steer, .act { bottom: 6%; }
@@ -145,7 +145,7 @@ body:not([data-online='true']) .shared, [data-online='true'] .alone { display: n
   .small { position: static; translate: none; }
   #pad .small button { position: absolute; }
   #pad .small [data-zone='Select'] { left: 18px; top: 16px; }
-  #pad .small [data-zone='Start'] { right: 14px; top: 76px; }
+  #pad .small [data-zone='Start'] { right: 18px; top: 16px; }
 }
 
 [data-app] header .button, [data-app] :is(#download, #full, #details) { display: none; }

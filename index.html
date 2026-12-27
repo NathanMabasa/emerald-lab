@@ -41,16 +41,16 @@
       </div>
     </div>
     </div>
-    <button type="button" id="options" aria-label="Settings" aria-controls="sheet" aria-expanded="false">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9" /><circle cx="16" cy="7" r="2.6" /><circle cx="8" cy="17" r="2.6" /></svg>
-      <span>Done</span>
+    <button type="button" id="options" aria-controls="sheet" aria-expanded="false">
+      <span class="done">Done</span><span class="alone">Save slots</span><span class="shared">Online</span>
     </button>
     <footer id="sheet" aria-label="Settings">
-      <h2 class="heading">Settings</h2>
+      <h2 class="heading for-title">Settings</h2>
+      <h2 class="heading for-rest">Paused</h2>
       <section>
         <h2 class="alone">Save slots</h2>
         <h2 class="shared">Online</h2>
-        <p class="shared">Your place is saved as you play. Log in again to carry on from the same spot.</p>
+        <p class="shared">Your place is saved as you play. Choose ONLINE again to carry on from the same spot.</p>
         <ul id="slots" class="alone"></ul>
         <div class="more">
           <button id="title" class="needs-game" disabled>Title screen</button>
@@ -59,7 +59,7 @@
           <button id="full" class="needs-game" disabled>Full screen</button>
         </div>
       </section>
-      <section>
+      <section class="for-title">
         <h2>Game</h2>
         <div class="line"><span>Speed</span><select id="speed"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option></select></div>
         <div class="line"><span>View</span><select id="camera"><option value="3d">3D</option><option value="depth">Flat</option><option value="classic">Classic</option></select></div>
