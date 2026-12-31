@@ -2,7 +2,7 @@ import './style.css';
 import type mGBA from '@thenick775/mgba-wasm';
 import type { mGBAEmulator } from '@thenick775/mgba-wasm';
 import { Black } from './black';
-import { Bout } from './bout';
+import { Bout, type Reply } from './bout';
 import { DepthView } from './depth';
 import type { Diorama } from './diorama';
 import { Online } from './online';
@@ -193,18 +193,24 @@ function applyInput(): void {
 
 /** Presses a button for the player: long enough for the game to notice, then a rest so the next press is a new one. */
 let tapping = false;
+/** A choice tapped while the last press was still finishing. It waits its turn instead of being lost. */
+let early: (() => void) | null = null;
 function tap(b: Button, then?: () => void): void {
   if (tapping) return;
   tapping = true;
   gba?.buttonPress(b);
-  setTimeout(() => { gba?.buttonUnpress(b); setTimeout(() => { tapping = false; then?.(); }, 90); }, 70);
+  setTimeout(() => { gba?.buttonUnpress(b); setTimeout(() => { tapping = false; then?.(); const next = early; early = null; next?.(); }, 90); }, 70);
 }
 
-const bout = new Bout($('bout'), ({ button, cursor, up }) => {
-  if (tapping || loading.up || page.sheet) return;
+const bout = new Bout($('bout'), answer);
+function answer({ button, cursor, up }: Reply): void {
+  if (loading.up || page.sheet) return;
+  const asked = page.bout;
+  // Held only for the same question, so a quick tap through the text can never choose a move.
+  if (tapping) { early = () => { if (page.bout === asked && camera.turn()?.ask === asked) answer({ button, cursor, up }); }; return; }
   if (cursor !== undefined) camera.point(cursor);
   if (up) tap('Up', () => { if (camera.turn()?.ask === 'yesno') tap('A'); }); else tap(button);
-});
+}
 const sideways = matchMedia('(orientation: landscape)');
 /** On a touch screen held sideways, a battle swaps the cross and buttons for choices you tap. */
 function askTurn(): void {

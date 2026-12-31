@@ -92,7 +92,7 @@ export class Bout {
       b.toggleAttribute('data-here', ask === 'moves' && i === cursor);
       b.toggleAttribute('data-spent', m?.pp === 0);
       const colour = TYPE_COLOURS[m?.type ?? -1] ?? '#5a6883', face = this.faces.get(b);
-      if (m && face && face.colour !== colour) { face.colour = colour; this.paint(b); }
+      if (m && face && (face.colour !== colour || face.type !== m.type)) { face.colour = colour; face.type = m.type; this.paint(b); }
       if (name && b.dataset.name !== (m?.name ?? '')) { b.dataset.name = m?.name ?? ''; name.textContent = m?.name ?? ''; }
       if (note && b.dataset.note !== words) { b.dataset.note = words; note.textContent = words; }
     });
