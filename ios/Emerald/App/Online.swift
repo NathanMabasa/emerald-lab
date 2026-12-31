@@ -23,7 +23,7 @@ final class Online: NSObject, WKScriptMessageHandler {
     private var heard = Date.distantPast
     private var spoke = false
     private var watch: Task<Void, Never>?
-    nonisolated private static let joining = 25.0, silence = 20.0
+    nonisolated private static let joining = 25.0, silence = 20.0, naming = 180.0
     /// The port of the phone's own server, when the page comes from there.
     var port: Int?
 
@@ -135,8 +135,8 @@ final class Online: NSObject, WKScriptMessageHandler {
                 try? await Task.sleep(for: .seconds(5))
                 guard let self, !Task.isCancelled, self.match === found else { return }
                 let quiet = Date.now.timeIntervalSince(self.heard), full = found.expectedPlayerCount == 0 && !found.players.isEmpty
-                // Choosing a name or answering the question sends nothing, so silence only counts once they have spoken.
-                guard (!full && quiet > Self.joining) || (full && self.spoke && quiet > Self.silence) else { continue }
+                // Choosing a name or answering the question sends nothing, so a player who has not spoken yet is given longer.
+                guard (!full && quiet > Self.joining) || (full && self.agreed && quiet > (self.spoke ? Self.silence : Self.naming)) else { continue }
                 self.drop()
                 self.look()
                 return
@@ -169,6 +169,7 @@ final class Online: NSObject, WKScriptMessageHandler {
     private func welcome() {
         guard !agreed else { return }
         agreed = true
+        heard = .now
         tell(["t": "here"])
     }
 
