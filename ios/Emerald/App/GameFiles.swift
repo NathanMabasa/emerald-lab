@@ -26,13 +26,18 @@ struct GameFiles: Sendable {
     ]
     private let game: URL
     private let saves: URL
+    private let own: URL
+    private let needs: [Needed]
 
     init(
         game: URL = Bundle.main.bundleURL.appendingPathComponent(Self.gameFolder),
-        saves: URL = URL.applicationSupportDirectory.appendingPathComponent("Emerald/saves")
+        saves: URL = URL.applicationSupportDirectory.appendingPathComponent("Emerald/saves"),
+        own: URL = URL.applicationSupportDirectory.appendingPathComponent("Emerald/art")
     ) {
         self.game = game.standardizedFileURL
         self.saves = saves
+        self.own = own
+        needs = Needed.list(in: self.game)
         bringStartingSaves()
     }
 
@@ -57,7 +62,29 @@ struct GameFiles: Sendable {
         guard method == "GET" else { return Answer(status: 405) }
         let file = game.appendingPathComponent(path == "/" ? "index.html" : path).standardizedFileURL
         guard file.path.hasPrefix(game.path + "/") else { return Answer(status: 404) }
+        if let need = needs.first(where: { path == "/art/" + $0.name }), !FileManager.default.fileExists(atPath: file.path) { return read(own.appendingPathComponent(need.name)) }
         return read(file)
+    }
+
+    /// What the player still has to bring. A copy that was damaged, or belongs to an older version of the app, counts as missing.
+    func missing() -> [Needed] {
+        needs.filter { !FileManager.default.fileExists(atPath: game.appendingPathComponent("art/" + $0.name).path) && !$0.matches(own.appendingPathComponent($0.name)) }
+    }
+
+    /// Keeps a file the player picked, if it is one the game needs. It is known by what is in it, so its name does not matter.
+    func take(_ file: URL) throws -> Bool {
+        guard let need = needs.first(where: { $0.matches(file) }) else { return false }
+        let files = FileManager.default, part = own.appendingPathComponent(need.name + ".part")
+        try files.createDirectory(at: own, withIntermediateDirectories: true)
+        var folder = own, values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
+        try? files.removeItem(at: part)
+        try files.copyItem(at: file, to: part)
+        let place = own.appendingPathComponent(need.name)
+        try? files.removeItem(at: place)
+        try files.moveItem(at: part, to: place)
+        return true
     }
 
     private static func isSave(_ name: String) -> Bool {

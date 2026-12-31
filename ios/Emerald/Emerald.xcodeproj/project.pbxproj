@@ -74,6 +74,7 @@
 				E10000000000000000000010 /* Sources */,
 				E10000000000000000000012 /* Frameworks */,
 				E10000000000000000000011 /* Resources */,
+				E10000000000000000000013 /* Keep the games out of uploads */,
 			);
 			buildRules = (
 			);
@@ -124,6 +125,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		E10000000000000000000013 /* Keep the games out of uploads */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 8;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/Game/needs.json",
+			);
+			name = "Keep the games out of uploads";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 1;
+			shellPath = /bin/sh;
+			shellScript = "if ! grep -q '\"inside\":false' \"$SCRIPT_INPUT_FILE_0\"; then\n  echo \"error: The game files are inside this build. Run 'npm run app:share' first, then archive again.\"\n  exit 1\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		E10000000000000000000010 /* Sources */ = {

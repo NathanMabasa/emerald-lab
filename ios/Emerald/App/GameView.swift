@@ -1,5 +1,6 @@
 import OSLog
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 struct GameView: UIViewRepresentable {
@@ -11,7 +12,7 @@ struct GameView: UIViewRepresentable {
 /// Shows the game. It needs memory shared between threads, which a page only gets when iOS isolates it. Files handed
 /// over by the app are the simple way to load one. If iOS will not isolate that page, a server on the phone is the other.
 @MainActor
-final class Host: NSObject, WKNavigationDelegate {
+final class Host: NSObject, WKNavigationDelegate, UIDocumentPickerDelegate {
     let frame = UIView()
     private let files = GameFiles()
     private let log = Logger(subsystem: "com.thannlab.emerald", category: "game")
@@ -36,6 +37,8 @@ final class Host: NSObject, WKNavigationDelegate {
         trouble = nil
         server?.stop()
         server = nil
+        let missing = files.missing()
+        guard missing.isEmpty else { return ask(for: missing) }
         if UserDefaults.standard.bool(forKey: Self.remembered) { openFromServer() } else { openFromApp() }
     }
 
@@ -43,14 +46,20 @@ final class Host: NSObject, WKNavigationDelegate {
     private func fail(_ reason: String) {
         log.error("\(reason, privacy: .public)")
         if server != nil { UserDefaults.standard.removeObject(forKey: Self.remembered) }
-        var words = UIContentUnavailableConfiguration.empty()
-        words.text = "The game could not open"
-        words.secondaryText = "Your saves are safe on this device."
-        words.button = .filled()
-        words.button.title = "Try again"
-        words.buttonProperties.primaryAction = UIAction { [weak self] _ in
+        tell("The game could not open", "Your saves are safe on this device.", "Try again") { [weak self] in
             self?.endings = []
             self?.open()
+        }
+    }
+
+    private func tell(_ title: String, _ more: String, _ button: String?, _ act: @escaping () -> Void) {
+        var words = button == nil ? UIContentUnavailableConfiguration.loading() : .empty()
+        words.text = title
+        words.secondaryText = more
+        if let button {
+            words.button = .filled()
+            words.button.title = button
+            words.buttonProperties.primaryAction = UIAction { _ in act() }
         }
         trouble?.removeFromSuperview()
         let view = UIContentUnavailableView(configuration: words)
@@ -60,6 +69,40 @@ final class Host: NSObject, WKNavigationDelegate {
         view.overrideUserInterfaceStyle = .dark
         frame.addSubview(view)
         trouble = view
+    }
+
+    /// The app does not carry the games themselves. Each player adds their own files once.
+    private func ask(for missing: [Needed], after problem: String? = nil) {
+        let names = missing.map(\.name).joined(separator: " and ")
+        tell(problem ?? "Add your game files", "Choose \(names) from Files. You only do this once, and they stay on this device.", "Choose files") { [weak self] in self?.pick() }
+    }
+
+    private func pick() {
+        guard var top = frame.window?.rootViewController else { return }
+        while let next = top.presentedViewController { top = next }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = self
+        top.present(picker, animated: true)
+    }
+
+    func documentPicker(_ picker: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        tell("Checking your files", "This takes a moment.", nil) {}
+        let files = files
+        Task { [weak self] in
+            let (wrong, full, missing) = await Task.detached { () -> (Int, Bool, [Needed]) in
+                var wrong = 0, full = false
+                for url in urls {
+                    do { if try !files.take(url) { wrong += 1 } } catch { full = true }
+                    try? FileManager.default.removeItem(at: url)
+                }
+                return (wrong, full, files.missing())
+            }.value
+            guard let self else { return }
+            if missing.isEmpty { open() } else {
+                ask(for: missing, after: full ? "The file could not be saved. Is this device full?" : wrong > 0 ? "That is not the right file" : "One more to go")
+            }
+        }
     }
 
     private func openFromApp() {

@@ -10,7 +10,8 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "node --test 'tests/*.test.ts'",
-    "app": "npm run build && node scripts/app.mjs"
+    "app": "npm run build && node scripts/app.mjs",
+    "app:share": "npm run build && node scripts/app.mjs --without-games"
   },
   "dependencies": {
     "@thenick775/mgba-wasm": "2.7.1",
