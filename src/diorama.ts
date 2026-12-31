@@ -181,10 +181,10 @@ export class Diorama {
 
   /** The battlefield for where the hero is, kept until they fight somewhere else. */
   private ground(memory: Memory, map: MapView, place: Setting): Glade | Den | null {
-    const land = place === 'field' ? this.settle(memory, map, place)?.land ?? null : null, of = land ? land.plan.key : `${this.world.mapKey(memory, map)}:${map.heroX}:${map.heroY}`;
+    const land = place === 'field' ? this.settle(memory, map, place)?.land ?? null : null, afloat = place === 'field' && this.world.isWater(memory, map, map.heroX, map.heroY), of = land ? `${land.plan.key}${afloat ? ':sea' : ''}` : `${this.world.mapKey(memory, map)}:${map.heroX}:${map.heroY}`;
     if (this.glade?.of === of) return this.glade.scene;
     if (place === 'field' && !(land instanceof Land)) return null;
-    const scene = land instanceof Land ? new Glade(land.plan, this.nature) : new Den(this.world.corner(memory, map, place));
+    const scene = land instanceof Land ? new Glade(land.plan, this.nature, afloat ? this.world.corner(memory, map, place).floor : null) : new Den(this.world.corner(memory, map, place));
     this.glade?.scene.group.removeFromParent();
     this.glade?.scene.dispose();
     this.glade = { of, scene };

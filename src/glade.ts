@@ -1,13 +1,18 @@
 /** The battlefield: a clearing in the woods with a real sky, seen from the fighters' own height. */
-import { BackSide, BufferAttribute, CanvasTexture, Color, Group, Mesh, PlaneGeometry, RepeatWrapping, SRGBColorSpace, ShaderMaterial, SphereGeometry, Vector3 } from 'three';
+import { BackSide, BufferAttribute, CanvasTexture, Color, Group, Mesh, NearestFilter, PlaneGeometry, RepeatWrapping, SRGBColorSpace, ShaderMaterial, SphereGeometry, Vector3 } from 'three';
 import { CARDS, type Planting, dress, plant, tones } from './land';
 import type { Nature } from './nature';
-import { LAWN, SPOTS, paint, release, scatter, smooth, surface } from './paint3d';
+import { LAWN, SPOTS, paint, release, scatter, shared, smooth, surface } from './paint3d';
 import type { Blueprint } from './world';
 
 /** Where the game stands the two Pokemon, on this ground. */
 export const FIGHTERS = [{ x: -0.87, z: -3.2, wide: 1.45 }, { x: 3.29, z: -9.94, wide: 2.3 }] as const;
-const SIZE = 60;
+const SIZE = 60, OCEAN = 180;
+/** The game's own water, drifting, with slow swells across it and crests that catch the light. */
+const SEA = `vec2 where = floor(vSpot * 16.0) / 16.0;
+vec4 tile = texture2D(map, vMapUv + vec2(sin(time * 0.5 + where.y * 0.7) * 0.18, time * 0.12));
+float swell = leafy(where * vec2(0.22, 0.6) + vec2(time * 0.16, time * 0.3)), crest = leafy(where * vec2(0.9, 3.4) + vec2(-time * 0.3, time * 0.55));
+diffuseColor.rgb = tile.rgb * mix(0.5, 1.08, swell) + vec3(0.3, 0.5, 0.62) * smoothstep(0.74, 0.86, crest) * swell;`;
 const SOIL = `#include <map_fragment>
 vec2 where = floor(vSpot * 22.0) / 22.0;
 float grain = leafy(where * 7.0), edge = vBare + (grain - 0.5) * 0.3;
@@ -23,7 +28,9 @@ export class Glade {
   readonly dapple = { value: 1 };
   private readonly made: { dispose(): void }[] = [];
 
-  constructor(plan: Blueprint, nature: Nature) {
+  /** With `sea`, a picture of the water the hero is swimming in, the fight is out on open water. */
+  constructor(plan: Blueprint, nature: Nature, sea: HTMLCanvasElement | null = null) {
+    if (sea) { this.heavens(); this.water(sea); return; }
     const colour = tones(plan.tree), shapes = dress(nature, colour, plan);
     this.heavens();
     this.floor(plan);
@@ -55,6 +62,27 @@ export class Glade {
     dome.renderOrder = -1;
     dome.frustumCulled = false;
     this.group.add(dome);
+  }
+
+  private water(from: HTMLCanvasElement): void {
+    const map = new CanvasTexture(from), g = new PlaneGeometry(OCEAN, OCEAN);
+    map.colorSpace = SRGBColorSpace;
+    map.magFilter = NearestFilter;
+    map.wrapS = map.wrapT = RepeatWrapping;
+    map.repeat.set(OCEAN, OCEAN);
+    map.anisotropy = 8;
+    this.made.push(map);
+    g.rotateX(-Math.PI / 2);
+    const look = surface({ map });
+    look.onBeforeCompile = (shader) => {
+      shader.uniforms.time = shared.time;
+      shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vSpot;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvSpot = position.xz;');
+      shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>\nuniform float time; varying vec2 vSpot;\n${SPOTS}`).replace('#include <map_fragment>', SEA);
+    };
+    look.customProgramCacheKey = () => 'open sea';
+    const mesh = new Mesh(g, look);
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
   }
 
   private floor({ swatches }: Blueprint): void {
