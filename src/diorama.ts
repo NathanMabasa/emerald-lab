@@ -2,12 +2,13 @@
 import { Color, DataTexture, DirectionalLight, DoubleSide, HemisphereLight, Mesh, type MeshLambertMaterial, NearestFilter, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, RGBAFormat, SRGBColorSpace, Scene, Vector3, WebGLRenderer, type BufferAttribute } from 'three';
 import { Finisher } from './finish';
 import { Glade } from './glade';
+import { Hall } from './hall';
 import { Land } from './land';
 import { Motes } from './motes';
 import { type Nature, loadNature } from './nature';
 import { paint, shared, surface } from './paint3d';
 import type { Air } from './sky';
-import { type Actor, type Blueprint, type MapView, type Memory, PEOPLE, World } from './world';
+import { type Actor, type MapView, type Memory, PEOPLE, World } from './world';
 
 const BORDER = 7, PITCH = (41 * Math.PI) / 180, VIEW = 30, AWAY = 18.5, KEPT = 2, PICTURE = 64;
 // Looking down shortens people, so they are drawn a little taller to look right.
@@ -16,7 +17,18 @@ const UPRIGHT = 1.2, SLOW = 21, PATIENCE = 70, STEADY = 3;
 const QUALITY = [{ sharp: 2, smooth: true, shadow: 2048 }, { sharp: 1.5, smooth: true, shadow: 2048 }, { sharp: 1.25, smooth: false, shadow: 1536 }, { sharp: 1, smooth: false, shadow: 1024 }, { sharp: 0.75, smooth: false, shadow: 1024 }] as const;
 const mix = (a: Color, b: Color, t: number) => a.clone().lerp(b, t);
 
-interface Figure { mesh: Mesh<PlaneGeometry, MeshLambertMaterial>; texture: DataTexture; w: number; h: number }
+/** What kind of place the hero is in. */
+export type Setting = 'field' | 'room' | 'cave' | 'deep';
+/** The colour beyond the walls, where the game draws nothing. */
+const INSIDE: Partial<Record<Setting, Color>> = { room: paint(16, 20, 34), cave: paint(14, 12, 22), deep: paint(10, 52, 96) };
+
+interface Figure { mesh: Mesh<PlaneGeometry, MeshLambertMaterial>; texture: DataTexture; w: number; h: number; wide: number }
+const picture = (size: number): DataTexture => {
+  const t = new DataTexture(new Uint8Array(size * size * 4), size, size, RGBAFormat);
+  t.colorSpace = SRGBColorSpace;
+  t.magFilter = t.minFilter = NearestFilter;
+  return t;
+};
 
 export class Diorama {
   /** How near the camera stands. A pinch changes it. */
@@ -35,13 +47,15 @@ export class Diorama {
   private readonly lantern = new PointLight(paint(255, 206, 140), 0, 9, 1.5);
   private readonly motes = [new Motes(), new Motes()] as const;
   private readonly figures: Figure[] = [];
-  private readonly lands: Land[] = [];
-  private land: Land | null = null;
+  private readonly lands: (Land | Hall)[] = [];
+  private land: Land | Hall | null = null;
   private glade: { of: string; scene: Glade } | null = null;
   private size = '';
   private slow = 0;
   private last = 0;
   private floor = 0;
+  /** Seconds since the last picture. */
+  private step = 0;
   private hidden = 0;
   private drawn = 0;
   private coming = '';
@@ -83,31 +97,31 @@ export class Diorama {
   }
 
   /** Draws the hero's surroundings. */
-  walk(memory: Memory, map: MapView, actors: Actor[], air: Air, fade: number, now: number): void {
+  walk(memory: Memory, map: MapView, place: Setting, actors: Actor[], air: Air, dark: number, fade: number, now: number): void {
     this.pace(now);
-    const land = this.settle(memory, map);
+    const land = this.settle(memory, map, place);
     if (!land) return;
     const x = map.heroX + BORDER + (120 - map.left) / 16, z = map.heroY + BORDER + (88 - map.top) / 16, time = now / 1000, aspect = this.fit(this.camera);
     const high = land.heightAt(x, z);
     this.floor += (high - this.floor) * 0.18;
-    const away = (AWAY / this.zoom) * Math.max(1, 1.5 / aspect), target = new Vector3(x, this.floor + 0.55, z - 0.2);
-    this.camera.position.set(x, target.y + Math.sin(PITCH) * away, target.z + Math.cos(PITCH) * away);
+    const [cx, cz, near] = land instanceof Hall ? this.frame(land, x, z, aspect) : [x, z, 1], away = (AWAY / this.zoom) * near * Math.max(1, 1.5 / aspect), target = new Vector3(cx, this.floor + 0.55, cz - 0.2);
+    this.camera.position.set(cx, target.y + Math.sin(PITCH) * away, target.z + Math.cos(PITCH) * away);
     this.camera.lookAt(target);
     this.camera.updateMatrixWorld();
-    const sunny = air.calm * (1 - air.lamp), gold = this.dusk(air) * air.calm;
+    const open = place === 'field', sunny = open ? air.calm * (1 - air.lamp) : 0, gold = open ? this.dusk(air) * air.calm : 0;
     this.shine(0, air, target, 14);
     this.deepen(0, air);
     shared.dapple.value = sunny;
     this.place(land, map, actors, fade);
-    land.lit = air.lamp;
-    const near = [...land.lamps].sort((a, b) => a.distanceToSquared(target) - b.distanceToSquared(target));
-    this.lamps.forEach((lamp, i) => { const at = near[i]; lamp.intensity = at ? air.lamp * 7 : 0; if (at) lamp.position.copy(at); });
+    if (land instanceof Land) { land.lit = air.lamp; land.yield(x, z, this.step); }
+    const lamps = [...land.lamps].sort((a, b) => a.distanceToSquared(target) - b.distanceToSquared(target));
+    this.lamps.forEach((lamp, i) => { const at = lamps[i]; lamp.intensity = at ? air.lamp * 7 : 0; if (at) lamp.position.copy(at); });
     this.lantern.position.set(x, high + 1.5, z + 0.7);
-    this.lantern.intensity = air.lamp * 5;
+    this.gloom(place, dark, air);
     shared.time.value = time;
     shared.wind.value = 0.8 + air.rain * 1.5 + air.snow * 0.4;
     this.motes[0].update(time, target, this.canvas.height, air);
-    const mist = this.mist(air);
+    const mist = open ? this.mist(air) : dark ? paint(2, 2, 5) : (INSIDE[place] as Color);
     this.outside.background = mist;
     this.draw(this.outside, this.camera, { focus: away, clear: 3.4, ease: 10, blur: 1, mist, from: away + 4 - air.fog * 11, thick: 0.01 + air.fog * 0.045 + air.rain * 0.012, low: 1.2, most: 0.85, bloom: 0.55 + air.lamp * 0.5 + gold * 0.35, shade: 0.3 * air.calm * (1 - air.lamp), fade, time, rich: 1.1 + 0.16 * Math.max(sunny, gold), warm: 0.35 + 0.65 * sunny, lines: 0 });
   }
@@ -115,8 +129,8 @@ export class Diorama {
   /** Draws the battlefield behind the fighters. `pan`, `zoom` and `shake` follow the battle's own camera. */
   fight(memory: Memory, map: MapView, air: Air, view: { pan: number; zoom: number; shake: number }, fade: number, now: number): void {
     this.pace(now);
-    const land = this.settle(memory, map);
-    if (!land) return;
+    const land = this.settle(memory, map, 'field');
+    if (!(land instanceof Land)) return;
     const time = now / 1000;
     if (this.glade?.of !== land.plan.key) {
       this.glade?.scene.group.removeFromParent();
@@ -145,6 +159,26 @@ export class Diorama {
     shared.feet.value.set(0, 0, 99, 0);
     this.motes[1].update(time, new Vector3(0, 0, -5), this.canvas.height, air);
     this.draw(this.arena, this.lens, { focus: 7, clear: 9, ease: 16, blur: 0.5, mist, from: 20 - air.fog * 16, thick: 0.007 + air.fog * 0.06 + air.rain * 0.02, low: 1, most: 0.8, bloom: 0.6 + air.lamp * 0.4, shade: 0.3 * air.calm * (1 - air.lamp), fade, time, rich: 1.28, warm: 0, lines: 330 });
+  }
+
+  /** Keeps a room in the middle of the picture, so a small one is not half empty space. */
+  private frame({ plan: { bounds: b } }: Hall, x: number, z: number, aspect: number): [number, number, number] {
+    const across = b.right - b.left, near = Math.max(0.62, Math.min(1, (across + 1) / 13)), reach = (AWAY / this.zoom) * near * Math.tan((VIEW * Math.PI) / 360), hold = (v: number, from: number, to: number) => (from >= to ? (from + to) / 2 : Math.max(from, Math.min(to, v)));
+    return [hold(x, b.left + reach * aspect * 0.92, b.right - reach * aspect * 0.92), hold(z, b.top + reach * 1.5, b.bottom - reach * 1.15), near];
+  }
+
+  /** Caves are dim around the hero's lantern. `dark` is how many squares the game lets the hero see there, or 0 when the place is lit. */
+  private gloom(place: Setting, dark: number, air: Air): void {
+    const own = this.lights[0] as { sun: DirectionalLight; sky: HemisphereLight };
+    this.lantern.distance = 9;
+    this.lantern.intensity = place === 'cave' ? 7 : air.lamp * 5;
+    if (place === 'cave') { own.sun.intensity *= 0.5; own.sky.intensity *= 0.72; }
+    if (place === 'deep') { own.sky.color.lerp(paint(60, 150, 230), 0.7); own.sun.color.lerp(paint(110, 200, 255), 0.7); }
+    if (!dark) return;
+    own.sun.intensity *= 0.01;
+    own.sky.intensity *= 0.02;
+    this.lantern.distance = dark * 1.7 + 1;
+    this.lantern.intensity = 6 + dark * 4;
   }
 
   private draw(scene: Scene, camera: PerspectiveCamera, finish: Parameters<Finisher['render']>[3]): void {
@@ -190,16 +224,15 @@ export class Diorama {
   }
 
   /** The game loads a map on its own thread while we watch. Until it holds still the last picture stays up, because a map read halfway would be kept as the real one. */
-  private settle(memory: Memory, map: MapView): Land | null {
+  private settle(memory: Memory, map: MapView, place: Setting): Land | Hall | null {
     const key = this.world.mapKey(memory, map);
     if (this.land?.plan.key === key) return this.land;
     const at = this.lands.findIndex((l) => l.plan.key === key);
     this.seen = key === this.coming ? this.seen + 1 : 1;
     this.coming = key;
     if (at < 0 && this.seen < STEADY) return null;
-    const began = performance.now(), plan = at < 0 ? this.world.blueprint(memory, map) : null;
-    if (plan && plan.key !== key) { this.seen = 0; return null; }
-    const land = at >= 0 ? (this.lands.splice(at, 1)[0] as Land) : new Land(plan as Blueprint, this.nature);
+    const began = performance.now(), land = at >= 0 ? (this.lands.splice(at, 1)[0] as Land | Hall) : place === 'room' ? new Hall(this.world.interior(memory, map)) : new Land(this.world.blueprint(memory, map), this.nature);
+    if (land.plan.key !== key) { land.dispose(); this.seen = 0; return null; }
     this.land?.group.removeFromParent();
     this.outside.add(land.group);
     this.land = land;
@@ -210,17 +243,18 @@ export class Diorama {
     return land;
   }
 
-  private place(land: Land, map: MapView, actors: Actor[], fade: number): void {
+  private place(land: Land | Hall, map: MapView, actors: Actor[], fade: number): void {
     let used = 0;
     shared.hero.value.set(0, 0, 0, 0);
     for (const a of actors) {
       if (a.flat) continue;
       const f = this.figures[used] ?? this.figure();
       used++;
-      if (f.w !== a.w || f.h !== a.h) {
-        f.w = a.w; f.h = a.h;
+      if (f.w !== a.w || f.h !== a.h || f.wide !== a.image.width) {
+        if (f.wide !== a.image.width) { f.texture.dispose(); f.texture = f.mesh.material.map = picture(a.image.width); }
+        f.w = a.w; f.h = a.h; f.wide = a.image.width;
         const uv = f.mesh.geometry.getAttribute('uv') as BufferAttribute;
-        [[0, 0], [a.w, 0], [0, a.h], [a.w, a.h]].forEach(([u = 0, v = 0], i) => uv.setXY(i, u / PICTURE, v / PICTURE));
+        [[0, 0], [a.w, 0], [0, a.h], [a.w, a.h]].forEach(([u = 0, v = 0], i) => uv.setXY(i, u / a.image.width, v / a.image.height));
         uv.needsUpdate = true;
       }
       (f.texture.image.data as Uint8Array).set(a.image.data);
@@ -242,16 +276,14 @@ export class Diorama {
   }
 
   private figure(): Figure {
-    const texture = new DataTexture(new Uint8Array(PICTURE * PICTURE * 4), PICTURE, PICTURE, RGBAFormat), geometry = new PlaneGeometry(1, 1), normal = geometry.getAttribute('normal') as BufferAttribute;
-    texture.colorSpace = SRGBColorSpace;
-    texture.magFilter = texture.minFilter = NearestFilter;
+    const texture = picture(PICTURE), geometry = new PlaneGeometry(1, 1), normal = geometry.getAttribute('normal') as BufferAttribute;
     // Turned halfway up, a flat picture catches the sun like something round would.
     for (let i = 0; i < 4; i++) normal.setXYZ(i, 0, 0.72, 0.69);
     const mesh = new Mesh(geometry, surface({ map: texture, alphaTest: 0.5, side: DoubleSide }));
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     this.outside.add(mesh);
-    const made = { mesh, texture, w: 0, h: 0 };
+    const made = { mesh, texture, w: 0, h: 0, wide: PICTURE };
     this.figures.push(made);
     return made;
   }
@@ -272,6 +304,7 @@ export class Diorama {
   private pace(now: number): void {
     const took = now - this.last;
     this.last = now;
+    this.step = Math.max(0, Math.min(0.1, took / 1000));
     if (took <= 0 || took > 250) return;
     this.report.frame += (took - this.report.frame) * 0.05;
     this.slow = took > SLOW ? this.slow + 1 : Math.max(0, this.slow - 1);

@@ -11,6 +11,7 @@ const MAPS = 0x486578, GRAPHICS = 0x505620, KINDS = 239, PALETTES = 0x50bbc8, FA
 const HIDING = new Set([12, 57, 58, 63, 76]); // berry plants, disguises, buried and unseen
 /** People change over from the game's drawing to ours a little early, so nobody blinks while the two are a frame apart. */
 const OVERLAP = 3;
+const PLACED = 7;
 const SCREEN_W = 240, SCREEN_H = 160, ACROSS = 10, UP = 11, DOWN = 6, INVISIBLE = 0x2000, PLAYER = 0x10000;
 const SIZES = new Set([16, 32, 64]);
 const signed = (v: number) => (v << 16) >> 16;
@@ -97,6 +98,8 @@ export class People {
     for (let n = 0; n < Math.min(MOST_TEMPLATES, u8[events] ?? 0); n++) {
       const at = list + n * TEMPLATE_SIZE, across = signed(u16[(at + 4) >> 1] ?? 0) + ox - map.heroX, down = signed(u16[(at + 6) >> 1] ?? 0) + oy - map.heroY;
       if (!this.near(map, across, down) || here.has(`${group}.${number}.${u8[at]}`)) continue;
+      // The game has already placed everyone this close to its own screen. Someone missing here was sent away by the story.
+      if (listed !== null && Math.abs(across) <= PLACED && down >= -PLACED + 2 && down <= PLACED) continue;
       const flag = u16[(at + 20) >> 1] ?? 0, move = u8[at + 9] ?? 0;
       // The first flags are scratch space for the map you are on, so they say nothing about its neighbours.
       if (HIDING.has(move) || (flag >= (listed === null ? SCRATCH_FLAGS : 1) && flag < REAL_FLAGS && ((u8[save + FLAGS + (flag >> 3)] ?? 0) >> (flag & 7)) & 1)) continue;

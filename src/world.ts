@@ -73,6 +73,19 @@ export interface Blueprint {
   /** The game's own tall grass and flowers, without the ground behind them. */
   tuft: HTMLCanvasElement; flower: HTMLCanvasElement;
 }
+/** A room as a solid model needs it. Every sheet is the whole map at the game's own size. */
+export interface Interior {
+  key: string; left: number; top: number; wide: number; tall: number;
+  ground: HTMLCanvasElement; upright: HTMLCanvasElement; props: HTMLCanvasElement;
+  walls: { x: number; top: number; end: number }[];
+  /** A column of furniture: painted from `top`, standing on the squares from `start` to `end`. */
+  pieces: { x: number; top: number; start: number; end: number; openLeft: boolean; openRight: boolean; upstanding: boolean }[];
+  /** Edges where the floor stops with nothing drawn beyond it. `turn` is 1 for a wall on the left. */
+  sides: { x: number; z: number; turn: 1 | -1 }[];
+  /** The squares with anything on them. */
+  bounds: { left: number; right: number; top: number; bottom: number };
+  high: number; tone: { r: number; g: number; b: number };
+}
 const TALL_GRASS_ID = 13, FLOWER_ID = 4, MARGIN = 6, LEDGES = new Map([[0x38, [1, 0]], [0x39, [-1, 0]], [0x3a, [0, -1]], [0x3b, [0, 1]]] as const);
 interface Plan { village: boolean; key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; cornered: boolean; lifted: Uint8Array; gym: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; eaves: Int16Array; beneath: Uint16Array; leafy: (id: number) => boolean }
 interface Item { foot: number; draw: (g: CanvasRenderingContext2D) => void; shade?: (g: CanvasRenderingContext2D) => void; hides?: (x: number, y: number) => boolean; house?: { c: number; from: number; to: number }; body?: () => [number, number] }
@@ -629,6 +642,55 @@ export class World {
       return to;
     };
     return { key: this.mapKey(memory, map), tuft: lifted(TALL_GRASS_ID), flower: lifted(FLOWER_ID), left, top, wide, tall, ground, upright, plants, houses, props, ledges, swatches: { lawn: meadow.swatch('lawn'), path: meadow.swatch('path') }, tree: meadow.tree?.image ?? null };
+  }
+
+  /** Sorts a whole room into floor, walls and furniture. */
+  interior(memory: Memory, map: MapView): Interior {
+    this.m = memory;
+    const stored = this.fromCartridge();
+    this.m = { ...memory, stored };
+    this.colours = stored.colours;
+    const plan = this.survey(map, true), { width: w, height: h } = map, sheets = [canvas(w * 16, h * 16), canvas(w * 16, h * 16), canvas(w * 16, h * 16)] as const, pens = sheets.map((s) => s.getContext('2d', { willReadFrequently: true })), art = artwork();
+    plan.settled = true;
+    for (let y = 0; y < h; y += ROWS) for (let x = 0; x < w; x += COLS) {
+      this.build(art, { ...map, heroX: x - BORDER + LEFT, heroY: y - BORDER + UP }, { tint: [255, 255, 255], dark: 0, shadow: 0, sx: 0, sy: 0, lamp: 0 }, true, false);
+      [art.ground, art.solid, art.props].forEach((from, i) => pens[i]?.drawImage(from, x * 16, y * 16));
+    }
+    const kind = (x: number, y: number): number => (x >= 0 && y >= 0 && x < w && y < h ? plan.kind[y * w + x] ?? 0 : VOID), lifted = (x: number, y: number) => (kind(x, y) === VOID ? 0 : plan.lifted[y * w + x] ?? 0), [floor, upright] = pens;
+    const walls: Interior['walls'] = [], pieces: Interior['pieces'] = [], sides: Interior['sides'] = [];
+    const stands = (x: number, y: number) => kind(x, y) === FURNITURE || (lifted(x, y) === SIDE && this.overhead(this.cell(map, x, y) & 0x3ff));
+    for (let x = 0; x < w; x++) for (let y = 0; y < h; y++) {
+      // People walk over the near half of a bed, so the whole bed lies as low as they stand.
+      if (lifted(x, y) === SIDE && !stands(x, y)) floor?.drawImage(sheets[2], x * 16, y * 16, 16, 16, x * 16, y * 16, 16, 16);
+      if (kind(x, y) === ROOM_WALL) {
+        floor?.clearRect(x * 16, y * 16, 16, 16);
+        if (kind(x, y - 1) !== ROOM_WALL) { let end = y + 1; while (kind(x, end) === ROOM_WALL) end++; walls.push({ x, top: y, end }); }
+      }
+      if (stands(x, y) && !stands(x, y - 1)) {
+        let end = y + 1, top = y;
+        while (stands(x, end)) end++;
+        while (lifted(x, top - 1) === TOP) top--;
+        const rows = Array.from({ length: end - y }, (_, k) => y + k), flat = (at: number) => rows.some((r) => lifted(at, r) === SIDE && !stands(at, r));
+        if (flat(x - 1) || flat(x + 1)) { floor?.drawImage(sheets[2], x * 16, top * 16, 16, (end - top) * 16, x * 16, top * 16, 16, (end - top) * 16); }
+        else {
+          const beside = (at: number) => Array.from({ length: end - y }, (_, k) => stands(at, y + k)).every(Boolean);
+          pieces.push({ x, top, start: y, end, openLeft: !beside(x - 1), openRight: !beside(x + 1), upstanding: false });
+        }
+      }
+      if (!plan.cornered && kind(x, y) !== VOID && kind(x, y) !== ROOM_WALL) {
+        if (kind(x - 1, y) === VOID) sides.push({ x, z: y, turn: 1 });
+        if (kind(x + 1, y) === VOID) sides.push({ x: x + 1, z: y, turn: -1 });
+      }
+    }
+    // One square deep with a painted top above it is a tall thing: a shelf, a plant, a machine. Anything deeper, or joined to it, is a table or a bed seen from above.
+    const low = new Set(pieces.filter((p) => p.end - p.start > 1 || p.top === p.start)), queue = [...low];
+    for (const a of queue) for (const b of pieces) if (!low.has(b) && Math.abs(a.x - b.x) === 1 && a.end === b.end && !(a.x < b.x ? a.openRight && b.openLeft : a.openLeft && b.openRight)) { low.add(b); queue.push(b); }
+    for (const p of pieces) p.upstanding = !low.has(p);
+    const bounds = { left: w, right: 0, top: h, bottom: 0 };
+    for (let i = 0; i < w * h; i++) if (plan.kind[i] !== VOID) { const x = i % w, y = Math.floor(i / w); bounds.left = Math.min(bounds.left, x); bounds.right = Math.max(bounds.right, x + 1); bounds.top = Math.min(bounds.top, y); bounds.bottom = Math.max(bounds.bottom, y + 1); }
+    const tone = { r: 0, g: 0, b: 0 };
+    for (const { x, top, end } of walls) { const p = upright?.getImageData(x * 16 + 8, (top + end) * 8, 1, 1).data; tone.r += ((p?.[0] ?? 0) / 255) ** 2.2 / walls.length; tone.g += ((p?.[1] ?? 0) / 255) ** 2.2 / walls.length; tone.b += ((p?.[2] ?? 0) / 255) ** 2.2 / walls.length; }
+    return { key: this.mapKey(memory, map), left: 0, top: 0, wide: w, tall: h, ground: sheets[0], upright: sheets[1], props: sheets[2], walls, pieces, sides: walls.length ? sides : [], bounds, high: plan.wall, tone };
   }
 
   /** Set while drawing for a solid model, which casts real light of its own. */

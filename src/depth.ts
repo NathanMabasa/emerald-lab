@@ -21,7 +21,8 @@ import { Roster } from './roster';
 import { Windows } from './windows';
 import { Summary } from './summary';
 import type { Ask, Ball, Turn } from './bout';
-import type { Diorama } from './diorama';
+import { type Strip, gather, join } from './pieces';
+import type { Diorama, Setting } from './diorama';
 import { MOVES, MOVE_NAME, MOVE_NAMES, MOVE_SIZE, words } from './party';
 import { type Live, People } from './people';
 import { type Actor, type MapView, PEOPLE, World } from './world';
@@ -41,8 +42,6 @@ const GENDER = 8, ART_MARK = 0x16, ART_MARKS = { game: 0xe1, black: 0xb1 } as co
 const SAVE_POINTER = 0x5d8c, SETTINGS_POINTER = 0x5d90, MAP_LAYOUT = 0x5dc0, MAP_TYPE = 0x3732f, MAP_BORDER = 7;
 const OUTDOORS = new Set([1, 2, 3, 6]); // town, city, route, ocean route
 const ROOM = 8, UNDERGROUND = 4, UNDERWATER = 5, MAP_HEADER = 0x37318, SETTLE_FRAMES = 12;
-/** Littleroot Town and Route 101. */
-const MODELLED = new Set(['0:9', '0:16']);
 const HERO_X = 112, HERO_Y = 72;
 // Black draws people 26 pixels tall; Emerald draws them 21.
 // The hero sits on top of a Pokemon while swimming, so at full size the pair would tower over everyone else.
@@ -76,6 +75,9 @@ const SWIM_SCRIPT = SPARE + 0x400, DROWN_SCRIPT = SPARE + 0x600;
 /** Where the running game puts SAVE in its START menu, and the instruction that does nothing instead. */
 const ADDS_SAVE = 0x09f518, SAVE_ROW = [0x2005, 0xf7ff, 0xffc9] as const, NOTHING = 0x46c0;
 const MENU_STEP = 0x5df4, MENU_WAITS = 0x0809fac5, MENU_CURSOR = 0x3760e, MENU_ROWS = 0x37610;
+
+/** How far each of the game's cave darkness levels reaches, in squares. Level 0 is lit. */
+const FLASH = 0x30, SIGHT = [0, 4.5, 4, 3.5, 3, 2.5, 2, 1.5, 0.5] as const;
 
 interface Square { x: number; top: number }
 interface Hardware { rom: number; io: number; iwram: number; wram: number; palette: number; vram: number; oam: number }
@@ -506,7 +508,7 @@ export class DepthView {
     let [sx, sy] = scroll();
     const now = performance.now(), { outdoors, light } = this.weather(now);
     const starting = this.callback === BATTLE_STARTING, brightness = this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), lit = brightness > NEARLY_BLACK;
-    const { u8, u16, u32, hw } = this, room = u8[hw.wram + MAP_TYPE] === ROOM, standing = (outdoors || room) && this.solid3d;
+    const { u8, u16, u32, hw } = this, room = u8[hw.wram + MAP_TYPE] === ROOM, standing = (outdoors || room || this.modelled()) && this.solid3d;
     const look = () => {
       const map = this.findMap();
       if (!map || !standing) this.drawGround(colours);
@@ -516,7 +518,7 @@ export class DepthView {
     // The game runs on its own thread; if it scrolled while we were reading, read again so the ground and the people stay in step.
     if (scroll().join() !== `${sx},${sy}`) { [sx, sy] = scroll(); ({ map, actors } = look()); }
     if (!starting) this.track(sx, sy);
-    if (map && standing && this.modelled() && this.attempt((d) => d.walk({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, actors, light, brightness, now))) {
+    if (map && standing && this.modelled() && this.attempt((d) => d.walk({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, this.setting(), actors, light, this.unlit(), brightness, now))) {
       ctx.clearRect(0, 0, this.out.width, this.out.height);
       this.solid = true;
       this.drawOverlay(ctx, colours, dispcnt);
@@ -662,7 +664,7 @@ export class DepthView {
     const terrain = outdoors ? 'field' : type === UNDERGROUND ? 'cave' : type === UNDERWATER ? 'deep' : 'room', map = this.savedMap();
     if (!map) return false;
     const now = this.fought = performance.now(), light = this.sky.update(now, outdoors), { pan, zoom, shakeX, shakeY } = this.battle.camera(now), memory = { u8, u16, ...hw };
-    if (this.modelled() && this.attempt((d) => d.fight({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, light, { pan, zoom, shake: shakeX }, this.battle.fade(memory), now))) {
+    if (outdoors && this.modelled() && this.attempt((d) => d.fight({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, light, { pan, zoom, shake: shakeX }, this.battle.fade(memory), now))) {
       this.solid = true;
       ctx.clearRect(0, 0, this.out.width, this.out.height);
       ctx.save();
@@ -698,11 +700,15 @@ export class DepthView {
     return !d.failed;
   }
 
-  /** True in the places the HD test covers. */
-  private modelled(): boolean {
-    if (!this.diorama?.ready) return false;
-    const { iwram, wram } = this.hw as Hardware, save = (this.u32[(iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000 + wram;
-    return MODELLED.has(`${this.u8[save + 4]}:${this.u8[save + 5]}`);
+  /** True in the places the solid world covers. */
+  private modelled(): boolean { return this.diorama?.ready === true; }
+
+  /** How many squares a dark cave lets the hero see, or 0 in the light. */
+  private unlit(): number { return SIGHT[this.u8[this.saved() + FLASH] ?? 0] ?? 0; }
+
+  private setting(): Setting {
+    const type = this.u8[(this.hw as Hardware).wram + MAP_TYPE] ?? 0;
+    return OUTDOORS.has(type) ? 'field' : type === UNDERGROUND ? 'cave' : type === UNDERWATER ? 'deep' : 'room';
   }
 
   private savedMap(): MapView | null {
@@ -795,7 +801,7 @@ export class DepthView {
   }
 
   private actors(colours: Uint32Array, masked: boolean): Actor[] {
-    const { oam, vram } = this.hw as Hardware, found: Actor[] = [], me = this.heroNow(), hero = this.black.ready ? me : null, black = this.look.art === 'black', surfer = hero?.gait === 'swim' ? this.rides() : null, lone = hero?.gait === 'swim' && !surfer, live = { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw as Hardware };
+    const { oam, vram } = this.hw as Hardware, found: Actor[] = [], me = this.heroNow(), hero = this.black.ready ? me : null, black = this.look.art === 'black', surfer = hero?.gait === 'swim' ? this.rides() : null, lone = hero?.gait === 'swim' && !surfer, live = { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw as Hardware }, strips = new Map<Actor, Strip>();
     for (let n = 127; n >= 0; n--) {
       const at = (oam >> 1) + n * 4, a = this.u16[at] ?? 0, b = this.u16[at + 1] ?? 0, c = this.u16[at + 2] ?? 0;
       if ((a & 0x300) === 0x200 || a & 0x2000 || (a & 0xc00) === 0x800) continue;
@@ -843,7 +849,18 @@ export class DepthView {
         if (v) px[y * 64 + x] = colours[256 + ((c >> 12) << 4) + v] ?? 0;
       }
       if (h === 32 && (c & 0x3ff) === me?.tile && c >> 12 === me.bank) this.soak(image);
-      found.push({ image, x: x0, y: y0, w, h, shadow: priority === 2 && h === 32 && w <= 32, hero: h === 32 && (c & 0x3ff) === me?.tile && c >> 12 === me.bank });
+      const actor: Actor = { image, x: x0, y: y0, w, h, shadow: priority === 2 && h === 32 && w <= 32, hero: h === 32 && (c & 0x3ff) === me?.tile && c >> 12 === me.bank };
+      strips.set(actor, { image, x: x0, y: y0, w, h, tile: c & 0x3ff, bank: c >> 12 });
+      found.push(actor);
+    }
+    if (masked) return found;
+    for (const group of gather([...strips.values()].reverse())) {
+      if (group.length < 2) continue;
+      const own = found.filter((a) => group.some((s) => s.image === a.image)), first = own[0];
+      if (!first) continue;
+      const thing = join(group), person = thing.h === 32 && thing.w <= 32;
+      found.splice(found.indexOf(first), 1, { ...thing, shadow: true, hero: own.some((a) => a.hero) || (person && group[0]?.tile === me?.tile) });
+      for (const a of own.slice(1)) found.splice(found.indexOf(a), 1);
     }
     return found;
   }
@@ -1138,7 +1155,7 @@ export class DepthView {
   private findMap(): MapView | null {
     const { io, iwram, wram } = this.hw as Hardware, { u16, u32, u8 } = this;
     const type = u8[wram + MAP_TYPE] ?? 0;
-    if (!OUTDOORS.has(type) && !((type === ROOM || type === UNDERGROUND) && this.solid3d)) { this.anchor = null; return null; }
+    if (!OUTDOORS.has(type) && !((type === ROOM || type === UNDERGROUND || this.modelled()) && this.solid3d)) { this.anchor = null; return null; }
     const save = (u32[(iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000, map = (u32[(iwram + MAP_LAYOUT + 8) >> 2] ?? 0) - 0x02000000;
     const width = u32[(iwram + MAP_LAYOUT) >> 2] ?? 0, height = u32[(iwram + MAP_LAYOUT + 4) >> 2] ?? 0;
     if (save < 0 || save > 0x3fffc || save & 3 || map < 0 || map & 1 || width > 512 || height > 512 || map + width * height * 2 > 0x40000) return null;

@@ -4,7 +4,7 @@ import type { Nature, Shape } from './nature';
 import { paint, release, scatter, smooth, surface } from './paint3d';
 import type { Blueprint } from './world';
 
-const BANK = 0.62, RISE = 5, FINE = 3, CHUNK = 12, WALL = 2.45, FOOT = 0.06;
+const BANK = 0.62, RISE = 5, FINE = 3, CHUNK = 12, WALL = 2.45, SUNK = 0.1, FOOT = 0.06;
 /** Pictures from the game always face the camera. */
 export const CARDS = new Set(['tuft', 'flower']);
 export interface Planting { shape: string; x: number; y: number; z: number; turn: number; wide: number; tall: number; tone: Color }
@@ -20,7 +20,7 @@ export function tones(tree: HTMLCanvasElement | null): Tones {
 }
 
 /** Collects triangles by hand, for shapes cut to fit the map's own artwork. */
-class Shell {
+export class Shell {
   readonly position: number[] = []; readonly uv: number[] = []; readonly colour: number[] = []; readonly index: number[] = [];
   quad(points: readonly (readonly [number, number, number])[], uv: readonly (readonly [number, number])[], shade = 1): void {
     const at = this.position.length / 3;
@@ -41,7 +41,7 @@ class Shell {
 /** Repeats every 20 squares, the size of a route, so a tree looks the same from both sides of a border between two maps. */
 const own = (x: number, z: number) => { const m = (v: number) => ((Math.floor(v) % 20) + 20) % 20; return scatter(m(x) * 7919 + m(z) * 104729 + 13); };
 
-const texture = (from: HTMLCanvasElement, crisp: boolean): CanvasTexture => {
+export const texture = (from: HTMLCanvasElement, crisp: boolean): CanvasTexture => {
   const t = new CanvasTexture(from);
   t.colorSpace = SRGBColorSpace;
   t.magFilter = crisp ? NearestFilter : LinearFilter;
@@ -133,7 +133,7 @@ export class Land {
   /** Where windows shine onto the ground after dark. */
   readonly lamps: Vector3[] = [];
   private readonly banks: Blueprint['ledges'];
-  private readonly windows = surface({ side: DoubleSide, vertexColors: true, alphaTest: 0.5, thins: true });
+  private readonly windows = surface({ side: DoubleSide, vertexColors: true, alphaTest: 0.5 });
   private readonly made: { dispose(): void }[] = [];
 
   constructor(readonly plan: Blueprint, nature: Nature) {
@@ -158,10 +158,9 @@ export class Land {
     return high;
   }
 
-  /** True when a house or tree nearer the camera stands over this spot. */
+  /** True when a tree nearer the camera stands over this spot. */
   hides(x: number, z: number): boolean {
-    return this.plan.houses.some((h) => { const a = h[0], b = h[h.length - 1]; return a && b && x > a.x - 0.4 && x < b.x + 1.4 && z < a.front - 0.5 && z > a.top - 3; })
-      || this.plan.plants.some((p) => p.kind === 'tree' && Math.abs(p.x - x) < 1.25 && p.z > z + 0.3 && p.z < z + 3.2);
+    return this.plan.plants.some((p) => p.kind === 'tree' && Math.abs(p.x - x) < 1.25 && p.z > z + 0.3 && p.z < z + 3.2);
   }
 
   set lit(lamp: number) { this.windows.emissiveIntensity = lamp * 2.6; }
@@ -210,17 +209,21 @@ export class Land {
     from.putImageData(image, column, row);
     return { px: cut, wide: across, tall: high, at: first, down: down + high };
   }
-  private readonly machines: { px: Uint32Array; wide: number; tall: number; x: number; y: number; z: number }[] = [];
 
   private build(): void {
-    const { left, top, wide, tall, upright, houses } = this.plan, shell = new Shell(), u = (x: number) => (x - left) / wide, v = (row: number) => 1 - (row - top) / tall;
+    const { left, top, wide, tall, upright, houses } = this.plan, map = texture(upright, true), glow = texture(this.panes(), true), u = (x: number) => (x - left) / wide, v = (row: number) => 1 - (row - top) / tall;
     for (const house of houses) {
-      const first = house[0], last = house[house.length - 1];
+      const first = house[0], last = house[house.length - 1], shell = new Shell();
       if (!first || !last) continue;
       const middle = (first.x + last.x + 1) / 2, start = Math.min(...house.map((c) => c.top)), front = Math.max(...house.map((c) => c.front)), eaves = Math.min(...house.map((c) => c.eaves)), deep = Math.max(1.5, front - start - 0.4), rows = Math.max(1, eaves - start), pen = upright.getContext('2d', { willReadFrequently: true }), upper = pen && this.storey(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16)), crest = start + (upper ? upper.shoulder / 16 : 0), rise = upper ? 1.15 : Math.min(2, rows * (house.length > 6 ? 0.42 : 0.56));
       const ridge = front - deep * 0.76, back = front - deep, lip = front + 0.34, eave = WALL - 0.12, spread = (x: number) => middle + (x - middle) * 1.06;
       const machine = pen && house.length > 6 && this.unbolt(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16));
-      if (machine) { const t = 1 - machine.down / (rows * 16); this.machines.push({ ...machine, x: first.x + machine.at / 16, y: eave + (WALL + rise - eave) * t - 0.12, z: lip + (ridge - lip) * t }); }
+      const body = new Group();
+      if (machine) {
+        const t = 1 - machine.down / (rows * 16), metal = new Shell();
+        thicken(metal, machine.px, machine.wide, machine.tall, first.x + machine.at / 16, eave + (WALL + rise - eave) * t - 0.12, lip + (ridge - lip) * t, 0.9);
+        body.add(new Mesh(metal.geometry(), surface({ vertexColors: true, side: FrontSide })));
+      }
       for (const { x, end } of house) {
         shell.quad([[x, 0, front], [x + 1, 0, front], [x + 1, WALL, front], [x, WALL, front]], [[u(x), v(end)], [u(x + 1), v(end)], [u(x + 1), v(eaves)], [u(x), v(eaves)]]);
         const a = spread(x), b = spread(x + 1), under = v(eaves + 0.02), over = v(crest);
@@ -255,16 +258,28 @@ export class Land {
         }
       }
       this.lamps.push(new Vector3(middle, 1.1, front + 0.9));
+      body.add(new Mesh(shell.geometry(), this.windows));
+      for (const part of body.children) part.castShadow = part.receiveShadow = true;
+      this.group.add(body);
+      this.bodies.push({ body, left: first.x, right: last.x + 1, back: start, front, tall: 1 });
     }
-    if (!shell.index.length) return;
-    const map = texture(upright, true), glow = texture(this.panes(), true), mesh = new Mesh(shell.geometry(), this.windows);
     this.windows.map = map;
     this.windows.emissiveMap = glow;
     this.windows.emissive = paint(255, 206, 128);
-    mesh.castShadow = mesh.receiveShadow = true;
     this.made.push(map, glow);
-    this.group.add(mesh);
   }
+
+  /** A house between the hero and the camera sinks out of the way, and rises again behind them. */
+  yield(x: number, z: number, dt: number): void {
+    for (const h of this.bodies) {
+      const hiding = x > h.left - 1.3 && x < h.right + 1.3 && z < h.front - 0.6 && z > h.back - 4.4, to = hiding ? SUNK : 1;
+      if (h.tall === to) continue;
+      h.tall += (to - h.tall) * (1 - Math.exp(-dt * 7));
+      if (Math.abs(h.tall - to) < 0.004) h.tall = to;
+      h.body.scale.y = h.tall;
+    }
+  }
+  private readonly bodies: { body: Group; left: number; right: number; back: number; front: number; tall: number }[] = [];
 
   /** The blue glass in the walls, white on black. */
   private panes(): HTMLCanvasElement {
@@ -288,7 +303,6 @@ export class Land {
       const tall = (end - row) * 16, px = new Uint32Array(from.getImageData((x - left) * 16, (row - top) * 16, 16, tall).data.buffer);
       thicken(shell, px, 16, tall, x, this.heightAt(x + 0.5, end - 0.5), end - 0.35, 0.26);
     }
-    for (const m of this.machines) thicken(shell, m.px, m.wide, m.tall, m.x, m.y, m.z, 0.9);
     if (!shell.index.length) return;
     const mesh = new Mesh(shell.geometry(), surface({ vertexColors: true, side: FrontSide, thins: true }));
     mesh.castShadow = mesh.receiveShadow = true;
