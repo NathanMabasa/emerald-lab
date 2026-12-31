@@ -198,3 +198,43 @@ def picture(ncgr, nclr):
                         out[at:at + 4] = bytes((*colours[v], 255))
                 n += 1
     return size, out
+
+def cell(ncer, ncgr, nclr, n, wide, tall, flat=False):
+    """One picture made of hardware sprites, centred in wide by tall, as RGBA bytes. flat ignores which row of colours it asks for."""
+    d, sheet, colours = unpack(ncer), tiles(unpack(ncgr))[2], palette(unpack(nclr))
+    count, kind, at = struct.unpack_from('<HHI', d, 24)
+    each, spots, step = 16 if kind & 1 else 8, {}, 1 << struct.unpack_from('<I', d, 32)[0]
+    objects, _, start = struct.unpack_from('<HHI', d, 24 + at + n * each)
+    for q in reversed(range(objects)):
+        a, b, c = struct.unpack_from('<3H', d, 24 + at + count * each + start + q * 6)
+        w, h = SIZES[a >> 14][b >> 14]
+        x0, y0 = (b & 511) - (512 if b & 256 else 0), (a & 255) - (256 if a & 128 else 0)
+        if a & 0x300 == 0x300:
+            x0, y0 = x0 + w // 2, y0 + h // 2
+        for y in range(h):
+            for x in range(w):
+                v = sheet[(c & 1023) * step + y // 8 * (w // 8) + x // 8][y % 8 * 8 + x % 8]
+                if v:
+                    spots[x0 + x, y0 + y] = colours[v + (0 if flat else (c >> 12) * 16)]
+    left, top = min(x for x, _ in spots), min(y for _, y in spots)
+    dx, dy = (wide - 1 - max(x for x, _ in spots) + left) // 2 - left, (tall - 1 - max(y for _, y in spots) + top) // 2 - top
+    out = bytearray(wide * tall * 4)
+    for (x, y), colour in spots.items():
+        if 0 <= x + dx < wide and 0 <= y + dy < tall:
+            i = ((y + dy) * wide + x + dx) * 4
+            out[i:i + 4] = bytes((*colour, 255))
+    return bytes(out)
+
+def screen(nscr, ncgr, nclr):
+    """A whole background as RGBA bytes."""
+    d, sheet, colours = unpack(nscr), tiles(unpack(ncgr))[2], palette(unpack(nclr))
+    w, h = struct.unpack_from('<2H', d, 24)
+    out = bytearray(w * h * 4)
+    for n, e in enumerate(struct.unpack_from(f'<{w * h // 64}H', d, 36)):
+        for q in range(64):
+            x, y = q % 8, q // 8
+            v = sheet[e & 1023][(7 - y if e & 2048 else y) * 8 + (7 - x if e & 1024 else x)]
+            if v:
+                i = ((n // (w // 8) * 8 + y) * w + n % (w // 8) * 8 + x) * 4
+                out[i:i + 4] = bytes((*colours[(e >> 12) * 16 + v], 255))
+    return bytes(out)

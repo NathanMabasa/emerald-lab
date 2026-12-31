@@ -11,7 +11,7 @@ import { NAME } from './saves.mjs';
 
 const { values } = parseArgs({ options: { from: { type: 'string' }, 'with-saves': { type: 'boolean', default: false } } });
 const project = fileURLToPath(new URL('..', import.meta.url)), from = resolve(values.from ?? project), game = join(project, 'ios/Emerald/Game');
-const rom = join(from, 'roms/emerald-modded.gba'), art = join(from, 'roms/black/black.pack'), saves = join(from, 'saves');
+const rom = join(from, 'roms/emerald-modded.gba'), art = [project, from].map((f) => join(f, 'roms/black/black.pack')).find(existsSync) ?? join(from, 'roms/black/black.pack'), saves = join(from, 'saves');
 for (const file of [join(project, 'dist/index.html'), rom, art]) if (!existsSync(file)) throw new Error(`Missing ${file}`);
 
 rmSync(game, { recursive: true, force: true });

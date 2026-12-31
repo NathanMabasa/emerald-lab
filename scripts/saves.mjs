@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const NAME = /^(BPEE-[0-9a-f]{8}(\.ss[0-9]|(-online)?(_auto\.ss|\.sav)|-online_(lost|last)\.ss)|emerald-(modded|online)\.sav|hero\.json)$/;
@@ -30,6 +30,11 @@ export function saves(folder, art) {
     if (req.method === 'GET') {
       const data = await readFile(path).catch(() => null);
       return data ? end(200, data) : end(404);
+    }
+    if (req.method === 'DELETE') {
+      if (!name.includes('online')) return end(403);
+      await Promise.all([path, `${path}.old`].map((p) => rm(p, { force: true })));
+      return end(204);
     }
     if (req.method !== 'PUT') return end(405);
     const data = await read(req);

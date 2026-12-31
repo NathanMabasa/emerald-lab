@@ -50,6 +50,7 @@ struct GameFiles: Sendable {
             switch method {
             case "GET": return read(saves.appendingPathComponent(name))
             case "PUT": return keep(name, body ?? Data())
+            case "DELETE": return drop(name)
             default: return Answer(status: 405)
             }
         }
@@ -91,6 +92,16 @@ struct GameFiles: Sendable {
         } catch {
             return Answer(status: 500)
         }
+    }
+
+    /// Only the online story can be deleted from inside the game. The copy beside it goes too, because deleting has to mean gone.
+    private func drop(_ name: String) -> Answer {
+        guard name.contains("online") else { return Answer(status: 403) }
+        let file = saves.appendingPathComponent(name)
+        for old in [file, file.appendingPathExtension("old")] where FileManager.default.fileExists(atPath: old.path) {
+            guard (try? FileManager.default.removeItem(at: old)) != nil else { return Answer(status: 500) }
+        }
+        return Answer(status: 204)
     }
 
     /// A build can carry saves from the Mac. They are used once, when this device has none of its own.
