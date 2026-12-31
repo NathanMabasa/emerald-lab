@@ -1,6 +1,6 @@
 /** Battles on a touch screen: health in the corners, the words along the bottom, and buttons for whatever the game is asking. */
 import { type Plate, plate } from './plates';
-import { TYPE_COLOURS, TYPE_NAMES } from './windows';
+import { TYPE_NAMES } from './windows';
 
 /** What the game is waiting for. 'pad' is anything rare enough that the ordinary buttons should come back for it. */
 export type Ask = 'action' | 'moves' | 'yesno' | 'tap' | 'pad';
@@ -12,10 +12,12 @@ export interface Reply { button: 'A' | 'B'; cursor?: number; up?: boolean }
 
 const ACTIONS = ['Fight', 'Bag', 'Pokémon', 'Run'] as const;
 const corners = (c: number) => (w: number, t: number) => [[c, 0], [w - c, 0], [w, c], [w, t - c], [w - c, t], [c, t], [0, t - c], [0, c]] as [number, number][];
+/** Brighter than the type colours in the menus, to stand with the rest of the battle screen. Same order as the names. */
+const VIVID = ['#a89b62', '#e23c26', '#4f84f7', '#b53fd0', '#e59a22', '#c4922a', '#8fbf12', '#7a4fe0', '#5f98cf', '#3fa892', '#ff6512', '#1f86ff', '#2fb535', '#f7b500', '#ff3f86', '#1fc0d8', '#5a48ff', '#74465e'];
 const FACES: Plate[] = [
   { colour: '#ee1a30', word: 'FIGHT!', at: 'left', emblem: 'clash', cut: (w, t) => [[7, 0], [w, 0], [w, t * 0.62], [w - t * 0.38, t], [7, t], [0, t - 7], [0, 7]] },
-  { colour: '#f4860c', word: 'BAG', at: 'low', emblem: 'pack', cut: (w, t) => [[w, 0], [w, t], [3, t], [0, t - 3], [0, t * 0.58]] },
-  { colour: '#36a21c', word: 'PKMN', at: 'low', emblem: 'ball', cut: (w, t) => [[w, 0], [w, t - 3], [w - 3, t], [3, t], [0, t - 3], [0, t * 0.42], [w * 0.5, t * 0.42]] },
+  { colour: '#f4860c', word: 'BAG', at: 'low', emblem: 'pack', cut: (w, t) => [[w, 0], [w, t], [3, t], [0, t - 3], [0, t * 0.66]] },
+  { colour: '#36a21c', word: 'PKMN', at: 'low', emblem: 'ball', cut: (w, t) => [[w, 0], [w, t - 3], [w - 3, t], [3, t], [0, t - 3], [0, t * 0.36], [w * 0.5, t * 0.36]] },
   { colour: '#2c57dc', word: 'RUN', at: 'left', emblem: 'shoe', cut: corners(3) },
 ];
 
@@ -51,13 +53,14 @@ export class Bout {
     act.append(this.rows.ours);
     this.actions = ACTIONS.map((words, cursor) => { const b = button(act, `do-${cursor}`, '', { button: 'A', cursor }); b.setAttribute('aria-label', words); return b; });
     this.moves = [0, 1, 2, 3].map((cursor) => { const b = button(pick, 'move', '', { button: 'A', cursor }); b.append(document.createElement('small')); return b; });
-    button(pick, 'back', 'BACK', { button: 'B' });
-    this.undo = button(act, 'undo', 'BACK', { button: 'B' });
+    button(pick, 'back', '', { button: 'B' }).setAttribute('aria-label', 'Back');
+    this.undo = button(act, 'undo', '', { button: 'B' });
+    this.undo.setAttribute('aria-label', 'Back');
     this.ask = [button(ask, 'yes', 'YES', { button: 'A', up: true }), button(ask, 'no', 'NO', { button: 'B' })];
     const sizes = new ResizeObserver((all) => { for (const { target } of all) this.paint(target as HTMLElement); });
     for (const b of [act, pick, ask].flatMap((g) => [...g.querySelectorAll('button')])) {
       b.prepend(Object.assign(document.createElement('canvas'), { className: 'face' }));
-      this.faces.set(b, FACES[this.actions.indexOf(b)] ?? { colour: b.className === 'yes' ? '#2f8a4e' : b.className === 'no' ? '#c21626' : '#38445e', cut: corners(3) });
+      this.faces.set(b, FACES[this.actions.indexOf(b)] ?? { colour: b.className === 'yes' ? '#2f8a4e' : b.className === 'no' ? '#c21626' : '#2f3f6e', cut: corners(3), ...(b.className === 'back' || b === this.undo ? { emblem: 'back' as const } : this.moves.includes(b) ? { emblem: 'orb' as const } : {}) });
       sizes.observe(b);
     }
     root.append(theirs, ours, says, act, pick, ask);
@@ -91,8 +94,8 @@ export class Bout {
       b.disabled = !m;
       b.toggleAttribute('data-here', ask === 'moves' && i === cursor);
       b.toggleAttribute('data-spent', m?.pp === 0);
-      const colour = TYPE_COLOURS[m?.type ?? -1] ?? '#5a6883', face = this.faces.get(b);
-      if (m && face && (face.colour !== colour || face.type !== m.type)) { face.colour = colour; face.type = m.type; this.paint(b); }
+      const colour = VIVID[m?.type ?? -1] ?? '#5a6883', face = this.faces.get(b);
+      if (m && face && face.colour !== colour) { face.colour = colour; this.paint(b); }
       if (name && b.dataset.name !== (m?.name ?? '')) { b.dataset.name = m?.name ?? ''; name.textContent = m?.name ?? ''; }
       if (note && b.dataset.note !== words) { b.dataset.note = words; note.textContent = words; }
     });
