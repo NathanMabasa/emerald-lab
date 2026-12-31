@@ -8,14 +8,14 @@ import { Hall } from './hall';
 import { Land } from './land';
 import { Motes } from './motes';
 import { type Nature, loadNature } from './nature';
-import { paint, shared, surface } from './paint3d';
+import { PITCH, paint, shared, surface } from './paint3d';
 import type { Air } from './sky';
 import { Steps } from './steps';
 import { type Actor, type MapView, type Memory, PEOPLE, World } from './world';
 
-const BORDER = 7, PITCH = (41 * Math.PI) / 180, VIEW = 30, AWAY = 18.5, PICTURE = 64;
-/** Areas stay built until they cover this many squares together. A square takes about 20 KB, and a phone stops an app that takes too much. */
-const ROOMY = 14000;
+const BORDER = 7, VIEW = 30, AWAY = 18.5, PICTURE = 64;
+/** Areas stay built until they cover this many squares together. A square takes about 12 KB, and a phone stops an app that takes too much. */
+const ROOMY = 7000;
 /** How long each picture may spend building: a little while walking, more when the hero is already there. */
 const IDLE = 3, HURRY = 14, APPEAR = 220;
 // Looking down shortens people, so they are drawn a little taller to look right.
@@ -88,6 +88,20 @@ export class Diorama {
     this.outside.add(...this.lamps, this.lantern, this.motes[0].points, this.motes[0].wisps, this.steps.points);
     this.arena.add(this.motes[1].points, this.motes[1].wisps);
     this.setQuality(0);
+    canvas.addEventListener('webglcontextrestored', () => this.renew());
+  }
+
+  /** Throws away everything built, so it is built again. Needed when the phone takes the graphics chip away, because the pictures are kept only there. */
+  renew(): void {
+    this.job = null;
+    this.land?.group.removeFromParent();
+    this.land = null;
+    for (const l of this.lands.splice(0)) l.dispose();
+    this.glade?.scene.group.removeFromParent();
+    this.glade?.scene.dispose();
+    this.glade = null;
+    this.size = '';
+    this.seen = 0;
   }
 
   static async open(canvas: HTMLCanvasElement): Promise<Diorama> { return new Diorama(canvas, await loadNature()); }
@@ -111,11 +125,11 @@ export class Diorama {
     }
   }
 
-  /** Draws the hero's surroundings. */
-  walk(memory: Memory, map: MapView, place: Setting, actors: Actor[], air: Air, dark: number, fade: number, now: number): void {
+  /** Draws the hero's surroundings. False while there is nothing built to show yet. */
+  walk(memory: Memory, map: MapView, place: Setting, actors: Actor[], air: Air, dark: number, fade: number, now: number): boolean {
     this.pace(now);
     const found = this.settle(memory, map, place);
-    if (!found) { this.blank(); this.dark = now; return; }
+    if (!found) { this.blank(); this.dark = now; return false; }
     const { land } = found;
     // Until a joined area is ready the hero walks on across the old one, which already shows its edge.
     if (found.x || found.z) map = { ...map, heroX: map.heroX + found.x, heroY: map.heroY + found.z };
@@ -143,14 +157,15 @@ export class Diorama {
     this.motes[0].update(time, target, this.canvas.height, air, place, land instanceof Land && land.plan.plants.length > 0);
     const mist = open ? this.mist(air) : dark ? paint(2, 2, 5) : (INSIDE[place] as Color);
     this.outside.background = mist;
-    this.draw(this.outside, this.camera, { focus: away, clear: 3.4, ease: 10, blur: 1, mist, from: away + 4 - air.fog * 11, thick: 0.01 + air.fog * 0.045 + air.rain * 0.012 + air.sand * 0.03 + air.ash * 0.012, low: 1.2, most: 0.85, bloom: 0.55 + air.lamp * 0.5 + gold * 0.35, shade: 0.3 * air.calm * (1 - air.lamp), fade, time, rich: 1.1 + 0.16 * Math.max(sunny, gold), warm: 0.35 + 0.65 * sunny, lines: 0 });
+    this.draw(this.outside, this.camera, { focus: away, clear: 3.4, ease: 10, blur: 1, mist, from: away + 4 - air.fog * 11, thick: 0.01 + air.fog * 0.045 + air.rain * 0.012 + air.sand * 0.03 + air.ash * 0.012, low: 1.2, most: 0.85, bloom: 0.55 + air.lamp * 0.5 + gold * 0.35, shade: 0.3 * air.calm * (1 - air.lamp), fade, time, rich: open ? 1.3 - 0.04 * Math.max(sunny, gold) : 1.22, warm: 0.6 + 0.4 * sunny, lines: 0 });
+    return true;
   }
 
   /** Draws the battlefield behind the fighters. `pan`, `zoom` and `shake` follow the battle's own camera. */
-  fight(memory: Memory, map: MapView, place: Setting, air: Air, view: { pan: number; zoom: number; shake: number }, fade: number, now: number): void {
+  fight(memory: Memory, map: MapView, place: Setting, air: Air, view: { pan: number; zoom: number; shake: number }, fade: number, now: number): boolean {
     this.pace(now);
     const time = now / 1000, scene = this.ground(memory, map, place);
-    if (!scene) return;
+    if (!scene) return false;
     this.fit(this.lens);
     this.lens.position.set(view.pan * 0.0286 + view.shake * 0.006, 1.15, 0);
     this.lens.rotation.set((-9.5 * Math.PI) / 180, view.pan * 0.0058, 0, 'YXZ');
@@ -177,6 +192,7 @@ export class Diorama {
     shared.feet.value.set(0, 0, 99, 0);
     this.motes[1].update(time, new Vector3(0, 0, -5), this.canvas.height, air, place, true, true);
     this.draw(this.arena, this.lens, { focus: 7, clear: 9, ease: 16, blur: 0.5, mist, from: 20 - air.fog * 16, thick: 0.007 + air.fog * 0.06 + air.rain * 0.02, low: 1, most: 0.8, bloom: 0.6 + air.lamp * 0.4, shade: 0.3 * air.calm * (1 - air.lamp), fade, time, rich: 1.28, warm: 0, lines: 330 });
+    return true;
   }
 
   /** The battlefield for where the hero is, kept until they fight somewhere else. */
@@ -250,7 +266,7 @@ export class Diorama {
 
   private mist(air: Air): Color {
     const day = mix(paint(196, 226, 232), paint(255, 196, 142), this.dusk(air));
-    return mix(mix(mix(day, paint(150, 164, 174), (1 - air.calm) * 0.8), paint(222, 184, 120), air.sand * 0.85), paint(22, 32, 66), air.lamp * 0.94);
+    return mix(mix(mix(day, paint(150, 164, 174), (1 - air.calm) * 0.6), paint(222, 184, 120), air.sand * 0.85), paint(22, 32, 66), air.lamp * 0.94);
   }
 
   /** A stronger sun against a dimmer sky: the gap between them is what makes the colours glow. */
@@ -265,7 +281,7 @@ export class Diorama {
   private shine(which: 0 | 1, air: Air, target: Vector3, reach: number): Vector3 {
     const own = this.lights[which] as { sun: DirectionalLight; sky: HemisphereLight }, { sun, sky } = own, dusk = this.dusk(air), slant = Math.min(1, Math.abs(air.sx) / 9), way = new Vector3((-air.sx / 9) * 1.5 || -0.5, 1.45 - slant * 0.55, 0.62).normalize(), step = (reach * 2) / sun.shadow.mapSize.x;
     sun.color.copy(mix(mix(paint(255, 246, 226), paint(255, 172, 104), dusk), paint(126, 158, 255), air.lamp));
-    sun.intensity = (3.3 * (1 - air.lamp) + 0.85 * air.lamp) * (0.28 + 0.72 * air.calm);
+    sun.intensity = (3.3 * (1 - air.lamp) + 0.85 * air.lamp) * (0.5 + 0.5 * air.calm);
     sky.color.copy(mix(mix(paint(186, 214, 255), paint(200, 170, 214), dusk), paint(74, 92, 170), air.lamp));
     sky.groundColor.copy(mix(paint(150, 158, 112), paint(34, 40, 78), air.lamp));
     sky.intensity = 1.55 * (1 - air.lamp) + 0.95 * air.lamp;
@@ -303,6 +319,7 @@ export class Diorama {
     const land = yield* new Land(yield* this.second.draft(memory, map)).grow(this.nature);
     // Sending the pictures to the graphics chip now saves a pause when they are first seen.
     for (const t of land.pictures) { this.renderer.initTexture(t); yield; }
+    land.lighten();
     return land;
   }
 

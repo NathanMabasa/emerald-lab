@@ -19,9 +19,16 @@ const THIN = `
     if (near * 0.82 > grain) discard;
   }`;
 
-export function surface(options: MeshLambertMaterialParameters & { sway?: keyof typeof SWAY; thins?: boolean; leafy?: boolean; lawn?: boolean; pools?: boolean }): MeshLambertMaterial {
-  const { sway = 'none', thins = false, leafy = false, lawn = false, pools = false, ...rest } = options, material = new MeshLambertMaterial(rest);
-  if (sway !== 'none' || thins || leafy || lawn || pools) {
+/** How far down the camera looks over the world. */
+export const PITCH = (41 * Math.PI) / 180;
+/** A card faces the camera squarely so its picture is never skewed, yet hides and is hidden as if it stood straight up from its front edge. */
+const UPRIGHT = `{ const float lean = ${Math.tan(PITCH).toFixed(6)};
+  vec4 stood = projectionMatrix * modelViewMatrix * vec4(position.x, position.y * (1.0 + lean * lean), position.z + position.y * lean, 1.0);
+  gl_Position.z = stood.z / stood.w * gl_Position.w; }`;
+
+export function surface(options: MeshLambertMaterialParameters & { sway?: keyof typeof SWAY; thins?: boolean; leafy?: boolean; lawn?: boolean; pools?: boolean; card?: boolean }): MeshLambertMaterial {
+  const { sway = 'none', thins = false, leafy = false, lawn = false, pools = false, card = false, ...rest } = options, material = new MeshLambertMaterial(rest);
+  if (sway !== 'none' || thins || leafy || lawn || pools || card) {
     material.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, { uTime: shared.time, uWind: shared.wind, uHero: shared.hero, uFeet: shared.feet, uDapple: shared.dapple });
       if (sway !== 'none') {
@@ -37,6 +44,7 @@ export function surface(options: MeshLambertMaterialParameters & { sway?: keyof 
           }
           #endif`);
       }
+      if (card) shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>\n${UPRIGHT}`);
       if (leafy) shader.fragmentShader = shader.fragmentShader.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;').replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\nnormal = normalize( vNormal );\n#endif');
       if (lawn) shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>\n${LAWN}`).replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = sunlit(diffuseColor.rgb);');
       if (pools) {
@@ -45,7 +53,7 @@ export function surface(options: MeshLambertMaterialParameters & { sway?: keyof 
       }
       if (thins) shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uHero;').replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${THIN}`);
     };
-    material.customProgramCacheKey = () => `${sway}${thins}${leafy}${lawn}${pools}`;
+    material.customProgramCacheKey = () => `${sway}${thins}${leafy}${lawn}${pools}${card}`;
   }
   return material;
 }

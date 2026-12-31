@@ -68,6 +68,8 @@ export interface Blueprint {
   houses: { x: number; top: number; end: number; front: number; eaves: number }[][];
   props: { x: number; top: number; end: number }[];
   ledges: { x: number; z: number; dx: number; dz: number }[];
+  /** How high the game says each square lies, and whether it is flat, free to slope, bare rock or water. */
+  relief: { level: Float32Array; state: Uint8Array };
   swatches: Record<'lawn' | 'path', HTMLCanvasElement>;
   tree: HTMLCanvasElement | null;
   /** The game's own tall grass and flowers, without the ground behind them. */
@@ -79,13 +81,64 @@ export interface Interior {
   ground: HTMLCanvasElement; upright: HTMLCanvasElement; props: HTMLCanvasElement;
   walls: { x: number; top: number; end: number }[];
   /** A column of furniture: painted from `top`, standing on the squares from `start` to `end`. */
-  pieces: { x: number; top: number; start: number; end: number; openLeft: boolean; openRight: boolean; upstanding: boolean }[];
+  pieces: { x: number; top: number; start: number; end: number; openLeft: boolean; openRight: boolean; upstanding: boolean; /** What stands on top of it, and where its picture is kept. */ holds?: { x: number; wide: number; foot: number; artX: number; artEnd: number }[] }[];
   /** Edges where the floor stops with nothing drawn beyond it. `turn` is 1 for a wall on the left. */
   sides: { x: number; z: number; turn: 1 | -1 }[];
   /** The squares with anything on them. */
   bounds: { left: number; right: number; top: number; bottom: number };
   high: number; tone: { r: number; g: number; b: number };
+  /** Boxes measured by hand from the artwork: where each one's top begins, where its front begins, and where it meets the floor. */
+  boxes: { left: number; right: number; top: number; seam: number; end: number }[];
+  /** Squares holding a seat, a planter or a headboard, cut out of the floor they were painted on. */
+  seats: { x: number; z: number }[];
 }
+/** What a square's height may do. */
+export const FLAT = 1, SLOPES = 0, CRAG = 2, WET = 3;
+/** The game counts heights from the sea at 1 and open ground at 3. */
+const GROUND = 3, STEP_UP = 0.72, HIGHEST = 8, SEA_DROP = 0.12, TOWNS = new Set([1, 2]), MAP_KIND = 0x17;
+/** The moving truck, in the artwork's own pixels. */
+const TRUCK_LAYOUT = 237, TRUCK_BOXES = [[0, 16, 3, 14, 23], [16, 32, 8, 19, 24], [32, 64, 0, 12, 24], [0, 16, 24, 62, 71], [16, 32, 40, 52, 56], [16, 32, 56, 67, 71], [32, 48, 40, 62, 71], [48, 64, 56, 67, 71]] as const;
+/** Beds and tables, which were painted from above. Nothing in the cartridge tells them from cupboards, so they are named here: the art each room is laid out with, then the front squares of each. */
+const LYING: Record<number, readonly number[]> = {
+  0x83df944: [0x232, 0x233, 0x234], 0x83dfaf4: [0x28b, 0x28c, 0x28d, 0x290, 0x291, 0x292], 0x83dfb6c: [0x2da, 0x2db], 0x83dfb84: [0x254, 0x255, 0x256, 0x257], 0x83dfb9c: [0x228, 0x229],
+  0x83dfbfc: [0x223, 0x224, 0x22a], 0x83dfc2c: [0x219, 0x21a], 0x83dfc44: [0x258, 0x259, 0x25c, 0x25d, 0x279], 0x83dfd54: [0x220, 0x221], 0x83dfdcc: [0x269, 0x26e],
+};
+/** The dark lines things are drawn with. Floors have none. */
+const isInk = (c: number): boolean => c >>> 24 > 0 && (c & 255) * 0.3 + ((c >> 8) & 255) * 0.59 + ((c >> 16) & 255) * 0.11 < 112, MOST_FEET = 12;
+/** An open shelf can be the very colour of the wall behind it. Anything with straight sides keeps all that lies between them. Returns how many loose parts there are. */
+function closeBoxes(own: Uint32Array, open: Uint8Array, wide: number): number {
+  let parts = 0;
+  const seen = new Uint8Array(open), tall = own.length / wide;
+  for (let start = 0; start < own.length; start++) {
+    if (seen[start]) continue;
+    const part = [start];
+    let left = wide, right = 0, top = tall, bottom = 0;
+    seen[start] = 1;
+    parts++;
+    for (const k of part) {
+      const x = k % wide, y = Math.floor(k / wide);
+      left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const n = k + dy * wide + dx; if (x + dx >= 0 && x + dx < wide && n >= 0 && n < own.length && !seen[n]) { seen[n] = 1; part.push(n); } }
+    }
+    const inked = (x: number) => { let n = 0; for (let y = top; y <= bottom; y++) if (isInk(own[y * wide + x] ?? 0)) n++; return n >= (bottom - top + 1) * 0.6; };
+    if (right - left < 11 || bottom - top < 11 || !(inked(left) || inked(left + 1)) || !(inked(right) || inked(right - 1))) continue;
+    for (let y = top; y <= bottom; y++) for (let x = left; x <= right; x++) open[y * wide + x] = 0;
+  }
+  return parts;
+}
+/** The nearest square of books, boxes, plants and machines that stand up though they are packed close behind one another, by room art. */
+const PACKED: Record<number, readonly number[]> = {
+  0x83dfb0c: [0x21c, 0x21d, 0x221, 0x228, 0x22e, 0x232, 0x242, 0x248, 0x24a, 0x258, 0x259, 0x29a], 0x83df8b4: [0x4, 0x2e2, 0x2e3], 0x83df89c: [0x22d], 0x83dfb6c: [0x29c, 0x2b3, 0x2c5, 0x34e, 0x3b7], 0x83dfc14: [0x22f],
+};
+/** Laptops and mugs painted on the desks of the lab: left, right, top and bottom in the desk's picture, by the desk's far square. */
+const ON_DESKS: Record<number, Record<number, readonly (readonly [number, number, number, number])[]>> = { 0x83dfb0c: { 0x230: [[2, 14, 0, 19], [5, 15, 27, 36]], 0x23b: [[2, 14, 0, 19], [1, 11, 27, 36]] } }, DESK_TOP = 23, CRUMBS = 4;
+/** Seats, planters and headboards that are part of the floor's own picture, by the art each room is laid out with. */
+const SEATS: Record<number, readonly number[]> = {
+  0x83df89c: [0x2ba, 0x2c8], 0x83df8b4: [0x226, 0x234], 0x83df95c: [0x213, 0x216], 0x83df98c: [0x23d, 0x245], 0x83df9a4: [0x228, 0x230], 0x83df9bc: [0x21d, 0x225, 0x336, 0x361, 0x3a7],
+  0x83dfaf4: [0x219, 0x21c, 0x221, 0x224, 0x261, 0x262, 0x27b, 0x27c, 0x27d, 0x280, 0x281, 0x282, 0x2c0, 0x2c3], 0x83dfb0c: [0x239, 0x241, 0x249, 0x256, 0x257, 0x25e],
+  0x83dfb6c: [0x22b, 0x22c, 0x234, 0x23c, 0x2dd, 0x2de, 0x2e1, 0x2e2, 0x344, 0x345, 0x3ae, 0x3af], 0x83dfb84: [0x226, 0x227], 0x83dfc44: [0x260, 0x261, 0x27c], 0x83dfc94: [0x228, 0x2bd, 0x2c5, 0x38e, 0x396],
+  0x83dfcc4: [0x35d, 0x364, 0x36d], 0x83dfd0c: [0x2a3, 0x2a4, 0x2a5, 0x2a6], 0x83dfdb4: [0x22b, 0x233, 0x234, 0x235, 0x236, 0x237, 0x243], 0x83dfde4: [0x210, 0x211],
+};
 const TALL_GRASS_ID = 13, FLOWER_ID = 4, MARGIN = 6, LEDGES = new Map([[0x38, [1, 0]], [0x39, [-1, 0]], [0x3a, [0, -1]], [0x3b, [0, 1]]] as const);
 interface Plan { village: boolean; key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; cornered: boolean; lifted: Uint8Array; gym: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; eaves: Int16Array; beneath: Uint16Array; leafy: (id: number) => boolean }
 interface Item { foot: number; draw: (g: CanvasRenderingContext2D) => void; shade?: (g: CanvasRenderingContext2D) => void; hides?: (x: number, y: number) => boolean; house?: { c: number; from: number; to: number }; body?: () => [number, number] }
@@ -624,6 +677,7 @@ export class World {
       while (kind(x, end) === kind(x, y)) end++;
       props.push({ x, top: y, end });
     }
+    const relief = this.heights(map, plan, left, top, wide, tall, kind);
     const seen = new Uint8Array(w * h);
     for (let start = 0; start < w * h; start++) {
       if (seen[start] || plan.kind[start] !== BUILDING) continue;
@@ -650,7 +704,35 @@ export class World {
       to.getContext('2d')?.putImageData(image, 0, 0);
       return to;
     };
-    return { key: this.mapKey(memory, map), tuft: lifted(TALL_GRASS_ID), flower: lifted(FLOWER_ID), left, top, wide, tall, ground, upright, plants, houses, props, ledges, swatches: { lawn: meadow.swatch('lawn'), path: meadow.swatch('path') }, tree: meadow.tree?.image ?? null };
+    return { key: this.mapKey(memory, map), tuft: lifted(TALL_GRASS_ID), flower: lifted(FLOWER_ID), left, top, wide, tall, ground, upright, plants, houses, props, ledges, relief, swatches: { lawn: meadow.swatch('lawn'), path: meadow.swatch('path') }, tree: meadow.tree?.image ?? null };
+  }
+
+  /** Reads how high every square lies. Water takes the height of the lowest shore around it, and a house that of its doorstep. */
+  private heights(map: MapView, plan: Plan, left: number, top: number, wide: number, tall: number, kind: (x: number, y: number) => number): Blueprint['relief'] {
+    const level = new Float32Array(wide * tall), state = new Uint8Array(wide * tall), { width: w, height: h } = map, town = TOWNS.has(this.m.u8[this.m.wram + MAP_HEADER + MAP_KIND] ?? 0);
+    for (let r = 0; r < tall; r++) for (let c = 0; c < wide; c++) {
+      const x = left + c, y = top + r, i = r * wide + c, v = this.cell(map, x, y), id = v & 0x3ff, up = v >> 12, solid = (v & 0xc00) !== 0, what = kind(x, y);
+      if (WATER.has(this.behaviour(id))) state[i] = WET;
+      else if (what === BUILDING) {
+        const front = x >= 0 && x < w && y >= 0 && y < h ? plan.front[y * w + x] ?? y : y, below = this.cell(map, x, Math.max(y + 1, front)), stand = below >> 12;
+        if (!(below & 0xc00) && stand >= GROUND && stand < 15) { state[i] = FLAT; level[i] = (Math.min(HIGHEST, stand) - GROUND) * STEP_UP; }
+      } else if (!solid && up >= GROUND && up < 15) { state[i] = FLAT; level[i] = (Math.min(HIGHEST, up) - GROUND) * STEP_UP; }
+      else if (solid && !what && (isRock(id) || (id >= 512 && !town)) && !this.treetop(id)) state[i] = CRAG;
+    }
+    const seen = new Uint8Array(wide * tall);
+    for (let start = 0; start < wide * tall; start++) {
+      if (state[start] !== WET || seen[start]) continue;
+      const body = [start];
+      let low = Infinity;
+      seen[start] = 1;
+      for (const i of body) for (const j of [i % wide ? i - 1 : -1, i % wide < wide - 1 ? i + 1 : -1, i - wide, i + wide]) {
+        if (j < 0 || j >= wide * tall) continue;
+        if (state[j] === FLAT) low = Math.min(low, level[j] ?? 0);
+        else if (state[j] === WET && !seen[j]) { seen[j] = 1; body.push(j); }
+      }
+      for (const i of body) level[i] = (low === Infinity ? 0 : low) - SEA_DROP;
+    }
+    return { level, state };
   }
 
   /** Sorts a whole room into floor, walls and furniture. */
@@ -667,7 +749,7 @@ export class World {
     }
     const kind = (x: number, y: number): number => (x >= 0 && y >= 0 && x < w && y < h ? plan.kind[y * w + x] ?? 0 : VOID), lifted = (x: number, y: number) => (kind(x, y) === VOID ? 0 : plan.lifted[y * w + x] ?? 0), [floor, upright] = pens;
     const walls: Interior['walls'] = [], pieces: Interior['pieces'] = [], sides: Interior['sides'] = [];
-    const stands = (x: number, y: number) => kind(x, y) === FURNITURE || (lifted(x, y) === SIDE && this.overhead(this.cell(map, x, y) & 0x3ff));
+    const stands = (x: number, y: number) => kind(x, y) === FURNITURE || (lifted(x, y) === SIDE && (this.overhead(this.cell(map, x, y) & 0x3ff) || lifted(x, y - 1) === TOP));
     for (let x = 0; x < w; x++) for (let y = 0; y < h; y++) {
       // People walk over the near half of a bed, so the whole bed lies as low as they stand.
       if (lifted(x, y) === SIDE && !stands(x, y)) floor?.drawImage(sheets[2], x * 16, y * 16, 16, 16, x * 16, y * 16, 16, 16);
@@ -691,15 +773,147 @@ export class World {
         if (kind(x + 1, y) === VOID) sides.push({ x: x + 1, z: y, turn: -1 });
       }
     }
-    // One square deep with a painted top above it is a tall thing: a shelf, a plant, a machine. Anything deeper, or joined to it, is a table or a bed seen from above.
-    const low = new Set(pieces.filter((p) => p.end - p.start > 1 || p.top === p.start)), queue = [...low];
-    for (const a of queue) for (const b of pieces) if (!low.has(b) && Math.abs(a.x - b.x) === 1 && a.end === b.end && !(a.x < b.x ? a.openRight && b.openLeft : a.openLeft && b.openRight)) { low.add(b); queue.push(b); }
+    // Most things were painted from the front and stand up. Only something long, or with no painted top, is a table or a bed seen from above.
+    const set = this.m.u32[((this.m.u32[(this.m.wram + MAP_HEADER) >> 2] ?? 0) - 0x08000000 + this.m.rom + 20) >> 2] ?? 0, lying = LYING[set] ?? [], standing = PACKED[set] ?? [], stood = new Set<Interior['pieces'][number]>();
+    for (const p of [...pieces]) {
+      const last = p.end;
+      let here = p;
+      for (let z = p.start; z < last; z++) if (standing.includes(this.cell(map, p.x, z) & 0x3ff)) {
+        here.end = z + 1;
+        stood.add(here);
+        if (z + 1 < last) pieces.push((here = { ...p, top: z + 1, start: z + 1, end: last }));
+      }
+    }
+    const low = new Set(pieces.filter((p) => !stood.has(p) && (lying.includes(this.cell(map, p.x, p.end - 1) & 0x3ff) || p.end - p.start > 2 || (p.end - p.start === 2 && p.top === p.start)))), queue = [...low];
+    for (const a of queue) for (const b of pieces) if (!low.has(b) && !stood.has(b) && Math.abs(a.x - b.x) === 1 && a.end === b.end && a.start === b.start && !(a.x < b.x ? a.openRight && b.openLeft : a.openLeft && b.openRight)) { low.add(b); queue.push(b); }
     for (const p of pieces) p.upstanding = !low.has(p);
+    const things = pens[2];
+    let kept = 0;
+    for (const p of pieces) {
+      const boxes = ON_DESKS[set]?.[this.cell(map, p.x, p.start) & 0x3ff];
+      if (p.upstanding || !boxes || !things) continue;
+      const left = p.x * 16, top = p.top * 16, bare = things.getImageData(left, top + DESK_TOP, 16, 4), edge = things.getImageData(left, top + DESK_TOP, 1, 1).data;
+      p.holds = boxes.map(([l, r, t, b]) => {
+        const art = things.getImageData(left + l, top + t, r - l, b - t), artX = kept++;
+        things.clearRect(artX * 16, 0, 16, 32);
+        things.putImageData(art, artX * 16, 0);
+        return { x: p.x + l / 16, wide: (r - l) / 16, foot: b / 16, artX, artEnd: (b - t) / 16 };
+      });
+      for (const [, , t, b] of boxes) for (let y = t; y < b + 2; y++) things.putImageData(bare, left, top + y - ((y - DESK_TOP) & 3), 0, (y - DESK_TOP) & 3, 16, 1);
+      things.fillStyle = `rgb(${edge[0]},${edge[1]},${edge[2]})`;
+      things.fillRect(left, top, 16, 1);
+    }
     const bounds = { left: w, right: 0, top: h, bottom: 0 };
     for (let i = 0; i < w * h; i++) if (plan.kind[i] !== VOID) { const x = i % w, y = Math.floor(i / w); bounds.left = Math.min(bounds.left, x); bounds.right = Math.max(bounds.right, x + 1); bounds.top = Math.min(bounds.top, y); bounds.bottom = Math.max(bounds.bottom, y + 1); }
+    const boxes = (this.m.u16[(this.m.wram + MAP_HEADER + LAYOUT_ID) >> 1] ?? 0) === TRUCK_LAYOUT ? TRUCK_BOXES.map(([l, r, t, seam, end]) => ({ left: BORDER + l / 16, right: BORDER + r / 16, top: BORDER + t / 16, seam: BORDER + seam / 16, end: BORDER + end / 16 })) : [];
+    if (boxes.length) this.unload(pens, plan, map, pieces, walls);
     const tone = { r: 0, g: 0, b: 0 };
     for (const { x, top, end } of walls) { const p = upright?.getImageData(x * 16 + 8, (top + end) * 8, 1, 1).data; tone.r += ((p?.[0] ?? 0) / 255) ** 2.2 / walls.length; tone.g += ((p?.[1] ?? 0) / 255) ** 2.2 / walls.length; tone.b += ((p?.[2] ?? 0) / 255) ** 2.2 / walls.length; }
-    return { key: this.mapKey(memory, map), left: 0, top: 0, wide: w, tall: h, ground: sheets[0], upright: sheets[1], props: sheets[2], walls, pieces, sides: walls.length ? sides : [], bounds, high: plan.wall, tone };
+    return { key: this.mapKey(memory, map), left: 0, top: 0, wide: w, tall: h, ground: sheets[0], upright: sheets[1], props: sheets[2], walls, pieces, sides: walls.length ? sides : [], bounds, high: boxes.length ? 2 : plan.wall, tone, boxes, seats: this.seats(SEATS[set] ?? [], map, plan, pens, pieces, walls) };
+  }
+
+  /** Tells things from the floor they were painted on: whatever cannot be reached from the edge of the square through colours the bare floor has. */
+  private cutter(map: MapView, plan: Plan, ids: readonly number[]): (id: number) => { under: ImageData; thing: ImageData; ink: Uint32Array } {
+    const { width: w, height: h } = map, counts = new Map<number, number>(), scratch = new Uint32Array(TW * 16), known = new Map<number, { under: ImageData; thing: ImageData; ink: Uint32Array }>();
+    const face = (id: number): Uint32Array => {
+      const out = new Uint32Array(256);
+      scratch.fill(0);
+      for (const layer of [0, 1] as const) this.square(id, layer, scratch, 0, 0);
+      for (let y = 0; y < 16; y++) out.set(scratch.subarray(y * TW, y * TW + 16), y * 16);
+      return out;
+    };
+    for (let i = 0; i < w * h; i++) if (!plan.kind[i] && !plan.lifted[i]) { const id = this.cell(map, i % w, Math.floor(i / w)) & 0x3ff; if (!ids.includes(id)) counts.set(id, (counts.get(id) ?? 0) + 1); }
+    const bare = [...counts].sort((a, b) => b[1] - a[1]).map(([id]) => face(id)).filter((f) => f.filter(isInk).length < 40), floor = new Set(bare.flatMap((f) => [...f]));
+    return (id) => {
+      const old = known.get(id);
+      if (old) return old;
+      const own = face(id), same = (from: Uint32Array) => own.reduce((n, c, k) => n + (c === from[k] ? 1 : 0), 0), nearest = bare.reduce((a, b) => (same(b) > same(a) ? b : a), bare[0] ?? own);
+      const open = new Uint8Array(256), queue: number[] = [], reach = (k: number) => { if (!open[k] && !isInk(own[k] ?? 0) && floor.has(own[k] ?? 0)) { open[k] = 1; queue.push(k); } };
+      for (let k = 0; k < 256; k++) if (k < 16 || k >= 240 || k % 16 === 0 || k % 16 === 15 || own[k] === nearest[k]) reach(k);
+      for (const k of queue) { if (k % 16) reach(k - 1); if (k % 16 < 15) reach(k + 1); if (k > 15) reach(k - 16); if (k < 240) reach(k + 16); }
+      const tally = new Map<number, number>();
+      let shown = 0;
+      own.forEach((c, k) => { if (!open[k]) return; tally.set(c, (tally.get(c) ?? 0) + 1); if (c === nearest[k]) shown++; });
+      const plain = [...tally].sort((a, b) => b[1] - a[1])[0]?.[0] ?? nearest[0] ?? 0, fits = shown > queue.length * 0.7, whole = shown > queue.length * 0.85, ink = own.map((c, k) => (open[k] ? 0 : c)), made = { under: new ImageData(16, 16), thing: new ImageData(16, 16), ink };
+      new Uint32Array(made.under.data.buffer).set(own.map((c, k) => (open[k] && !whole ? c : fits ? nearest[k] ?? plain : plain)));
+      new Uint32Array(made.thing.data.buffer).set(ink);
+      known.set(id, made);
+      return made;
+    };
+  }
+
+  /** Lifts seats off the floor, and gives furniture back the feet that were painted on the square in front of it. */
+  private seats(ids: readonly number[], map: MapView, plan: Plan, pens: (CanvasRenderingContext2D | null)[], pieces: Interior['pieces'], walls: Interior['walls']): Interior['seats'] {
+    const found: Interior['seats'] = [], { width: w, height: h } = map, [floor, upright, things] = pens, cut = this.cutter(map, plan, ids);
+    if (!floor || !upright || !things) return found;
+    const at = (x: number, z: number) => this.cell(map, x, z) & 0x3ff;
+    const feetAt = (x: number, z: number): number => {
+      const i = z * w + x, id = at(x, z);
+      if (z >= h || plan.kind[i] || plan.lifted[i] || ids.includes(id)) return 0;
+      const { ink } = cut(id);
+      let feet = 0;
+      for (let y = 0; y < MOST_FEET; y++) if (ink.subarray(y * 16, y * 16 + 16).filter(isInk).length >= 8) feet = y + 1;
+      return feet < 2 ? 0 : feet;
+    };
+    const lift = (x: number, z: number, feet: number) => {
+      const { under, thing } = cut(at(x, z));
+      floor.putImageData(under, x * 16, z * 16, 0, 0, 16, feet);
+      things.putImageData(thing, x * 16, z * 16, 0, 0, 16, feet);
+    };
+    const shelves = walls.map((wall) => ({ wall, feet: feetAt(wall.x, wall.end) }));
+    for (let from = 0; from < shelves.length; from++) {
+      const first = shelves[from];
+      if (!first?.feet) continue;
+      const { x, top, end } = first.wall, level = (s: (typeof shelves)[number] | undefined) => s?.wall.top === top && s.wall.end === end, run = [first];
+      for (let next = shelves[from + 1]; next?.feet && level(next) && next.wall.x === x + run.length; next = shelves[from + run.length]) run.push(next);
+      from += run.length - 1;
+      const tall = (end - top) * 16, wide = run.length * 16, read = (at: number) => new Uint32Array(upright.getImageData(at * 16, top * 16, 16, tall).data.buffer), plain = shelves.filter((s) => !s.feet && level(s)).map((s) => read(s.wall.x));
+      if (!plain.length) continue;
+      const own = new Uint32Array(upright.getImageData(x * 16, top * 16, wide, tall).data.buffer), nearest = run.map((s) => { const c = read(s.wall.x), same = (p: Uint32Array) => c.reduce((n, v, k) => n + (v === p[k] ? 1 : 0), 0); return plain.reduce((a, b) => (same(b) > same(a) ? b : a)); });
+      const wallAt = (k: number) => nearest[(k % wide) >> 4]?.[Math.floor(k / wide) * 16 + (k & 15)] ?? 0, open = new Uint8Array(own.length), queue: number[] = [], colours = Array.from({ length: tall }, (_, y) => new Set(plain.flatMap((p) => [...p.subarray(y * 16, y * 16 + 16)])));
+      const reach = (k: number) => { const c = own[k] ?? 0; if (!open[k] && (c === wallAt(k) || (!isInk(c) && colours[Math.floor(k / wide)]?.has(c)))) { open[k] = 1; queue.push(k); } };
+      for (let k = 0; k < own.length; k++) if (k < wide || k % wide === 0 || k % wide === wide - 1) reach(k);
+      for (const k of queue) { if (k % wide) reach(k - 1); if (k % wide < wide - 1) reach(k + 1); if (k >= wide) reach(k - wide); if (k < own.length - wide) reach(k + wide); }
+      if (closeBoxes(own, open, wide) > run.length * CRUMBS) continue;
+      const thing = new ImageData(wide, tall), behind = new ImageData(wide, tall);
+      new Uint32Array(thing.data.buffer).set(own.map((c, k) => (open[k] ? 0 : c)));
+      new Uint32Array(behind.data.buffer).set(own.map((_, k) => wallAt(k)));
+      upright.putImageData(behind, x * 16, top * 16);
+      things.putImageData(thing, x * 16, top * 16);
+      for (const { wall, feet } of run) {
+        lift(wall.x, end, feet);
+        pieces.push({ x: wall.x, top, start: end, end: end + feet / 16, openLeft: false, openRight: false, upstanding: true });
+      }
+    }
+    for (const p of pieces) {
+      const feet = Number.isInteger(p.end) ? feetAt(p.x, p.end) : 0;
+      if (!feet) continue;
+      lift(p.x, p.end, feet);
+      p.end += feet / 16;
+    }
+    for (let i = 0; i < w * h; i++) {
+      const x = i % w, z = Math.floor(i / w), id = at(x, z);
+      if (plan.kind[i] || !ids.includes(id)) continue;
+      const { under, thing } = cut(id);
+      floor.putImageData(under, x * 16, z * 16);
+      things.putImageData(thing, x * 16, z * 16);
+      found.push({ x, z });
+    }
+    return found;
+  }
+
+  /** Clears the truck's floor and walls of the boxes painted on them. The boxes keep the whole picture to be cut from. */
+  private unload(pens: (CanvasRenderingContext2D | null)[], plan: Plan, map: MapView, pieces: Interior['pieces'], walls: Interior['walls']): void {
+    const [floor, upright, things] = pens, wide = 5, tall = 5, at = BORDER * 16;
+    if (!floor || !upright || !things) return;
+    things.drawImage(this.picture(Array.from({ length: tall }, (_, y) => Array.from({ length: wide }, (_, x) => this.cell(map, BORDER + x, BORDER + y) & 0x3ff))), at, at);
+    const plank = canvas(16, 16), side = canvas(12, 14);
+    plank.getContext('2d')?.drawImage(things.canvas, at + 32, at + 24, 16, 16, 0, 0, 16, 16);
+    side.getContext('2d')?.drawImage(things.canvas, at + 65, at + 1, 12, 14, 0, 0, 12, 14);
+    for (let y = 0; y < tall; y++) for (let x = 0; x < wide; x++) if (x < 4 || y === tall - 1) floor.drawImage(plank, at + x * 16, at + y * 16);
+    upright.drawImage(side, 0, 0, 12, 14, at, at, wide * 16, 16);
+    pieces.length = walls.length = 0;
+    for (let x = 0; x < wide; x++) { walls.push({ x: BORDER + x, top: BORDER, end: BORDER + 1 }); plan.kind[BORDER * map.width + BORDER + x] = ROOM_WALL; }
   }
 
   /** Set while drawing for a solid model, which casts real light of its own. */

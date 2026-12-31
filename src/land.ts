@@ -2,9 +2,11 @@
 import { BufferAttribute, BufferGeometry, CanvasTexture, type Color, DoubleSide, FrontSide, Group, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, NearestFilter, Object3D, SRGBColorSpace, type Texture, Vector3 } from 'three';
 import type { Nature, Shape } from './nature';
 import { paint, release, scatter, smooth, surface } from './paint3d';
-import type { Blueprint } from './world';
+import { type Blueprint, CRAG, FLAT, WET } from './world';
 
-const BANK = 0.62, RISE = 5, FINE = 3, CHUNK = 12, WALL = 2.45, SUNK = 0.1, FOOT = 0.06;
+const BANK = 0.7, RISE = 5, FINE = 3, CHUNK = 12, WALL = 2.45, GHOST = 0.14,
+  // The camera looks down at 41 degrees, so rock that climbs more gently than this never hides whoever is behind it.
+  CLIMB = 0.66, PEAK = 1.9, LUMP = 0.24, FOOT = 0.06;
 /** Pictures from the game always face the camera. */
 export const CARDS = new Set(['tuft', 'flower']);
 export interface Planting { shape: string; x: number; y: number; z: number; turn: number; wide: number; tall: number; tone: Color }
@@ -138,7 +140,9 @@ export class Land {
   private readonly windows = surface({ side: DoubleSide, vertexColors: true, alphaTest: 0.5 });
   private readonly made: { dispose(): void }[] = [];
 
-  constructor(readonly plan: Blueprint) { this.banks = plan.ledges; }
+  private readonly corners: Float32Array;
+
+  constructor(readonly plan: Blueprint) { this.banks = plan.ledges; this.corners = this.shape(); }
 
   /** Builds everything, a little at a time. */
   *grow(nature: Nature): Generator<undefined, Land, undefined> {
@@ -154,13 +158,52 @@ export class Land {
     return this;
   }
 
+  /** The height of every corner between squares. Paths and shores lie flat, and everything between them slopes from one to the next. */
+  private shape(): Float32Array {
+    const { wide, tall, relief: { level, state } } = this.plan, W = wide + 1, H = tall + 1, out = new Float32Array(W * H), held = new Uint8Array(W * H), deep = new Float32Array(W * H);
+    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+      let sum = 0, n = 0, wet = -Infinity, crags = 0, cells = 0;
+      for (const [x, y] of [[c - 1, r - 1], [c, r - 1], [c - 1, r], [c, r]] as const) {
+        if (x < 0 || y < 0 || x >= wide || y >= tall) continue;
+        const i = y * wide + x;
+        cells++;
+        if (state[i] === FLAT) { sum += level[i] ?? 0; n++; } else if (state[i] === WET) wet = Math.max(wet, level[i] ?? 0); else if (state[i] === CRAG) crags++;
+      }
+      const k = r * W + c;
+      if (n || wet > -Infinity) { held[k] = 1; out[k] = n ? sum / n : wet; }
+      deep[k] = crags === cells ? Infinity : 0;
+    }
+    for (let round = 0; round < 90; round++) for (let k = 0; k < W * H; k++) {
+      if (held[k]) continue;
+      const c = k % W, l = c ? k - 1 : k, r = c < W - 1 ? k + 1 : k, a = k >= W ? k - W : k, b = k < W * (H - 1) ? k + W : k;
+      out[k] = ((out[l] ?? 0) + (out[r] ?? 0) + (out[a] ?? 0) + (out[b] ?? 0)) / 4;
+    }
+    const near = (k: number, by: readonly (readonly [number, number])[]) => { for (const [step, far] of by) { const j = k + step; if (j >= 0 && j < W * H && Math.abs((j % W) - (k % W)) <= 1) deep[k] = Math.min(deep[k] ?? 0, (deep[j] ?? 0) + far); } };
+    for (let k = 0; k < W * H; k++) near(k, [[-1, 1], [-W, 1], [-W - 1, 1.4], [-W + 1, 1.4]]);
+    for (let k = W * H - 1; k >= 0; k--) near(k, [[1, 1], [W, 1], [W + 1, 1.4], [W - 1, 1.4]]);
+    for (let k = 0; k < W * H; k++) out[k] = (out[k] ?? 0) + Math.min(PEAK, Math.min(6, deep[k] ?? 0) * CLIMB);
+    return out;
+  }
+
+  private state(x: number, z: number): number { const { left, top, wide, tall, relief } = this.plan, c = Math.floor(x - left), r = Math.floor(z - top); return c < 0 || r < 0 || c >= wide || r >= tall ? 0 : relief.state[r * wide + c] ?? 0; }
+
+  /** The land itself, without the small banks above ledges. */
+  private rise(x: number, z: number): number {
+    const { left, top, wide, tall } = this.plan, u = Math.max(0, Math.min(wide - 0.001, x - left)), v = Math.max(0, Math.min(tall - 0.001, z - top)), c = Math.floor(u), r = Math.floor(v), s = u - c, t = v - r, W = wide + 1, k = r * W + c, at = (i: number) => this.corners[i] ?? 0;
+    const lump = this.state(x, z) === CRAG ? LUMP * Math.sqrt(Math.max(0, 16 * s * (1 - s) * t * (1 - t))) : 0;
+    return (at(k) * (1 - s) + at(k + 1) * s) * (1 - t) + (at(k + W) * (1 - s) + at(k + W + 1) * s) * t + lump;
+  }
+
+  heightAt(x: number, z: number): number { return this.rise(x, z) + (this.banks.length ? this.bank(x, z) : 0); }
+
   /** Ground just above a ledge is a bank. It eases back down behind and to the sides, so every path still joins up. */
-  heightAt(x: number, z: number): number {
+  private bank(x: number, z: number): number {
+    if ([-0.02, 0.02].some((d) => this.state(x + d, z + d) === WET)) return 0;
     let high = 0;
     for (const { x: lx, z: lz, dx, dz } of this.banks) {
-      const along = (lx + 0.5 + dx * 0.05 - x) * dx + (lz + 0.5 + dz * 0.05 - z) * dz, side = Math.max(0, Math.abs(dx ? z - lz - 0.5 : x - lx - 0.5) - 0.5);
+      const along = (lx + 0.5 - dx * 0.2 - x) * dx + (lz + 0.5 - dz * 0.2 - z) * dz, side = Math.max(0, Math.abs(dx ? z - lz - 0.5 : x - lx - 0.5) - 0.5);
       if (along > RISE || side > 1.6 || along < -2) continue;
-      const fall = along < 0 ? 1 - smooth(0, 0.3 + side, -along) : 1 - smooth(0.2, RISE, along);
+      const fall = along < 0 ? 1 - smooth(0, 0.68 + side, -along) : 1 - smooth(0.2, RISE, along);
       high = Math.max(high, BANK * fall * (1 - smooth(0, 1.6, side)));
     }
     return high;
@@ -179,9 +222,12 @@ export class Land {
     return this.plan.plants.some((p) => p.kind === 'tree' && Math.abs(p.x - x) < 1.25 && p.z > z + 0.3 && p.z < z + 3.2);
   }
 
+  /** Lets go of the drawn ground once the graphics chip has its own copy. It is the largest thing the game keeps. */
+  lighten(): void { this.plan.ground.width = this.plan.ground.height = 1; }
+
   get pictures(): Texture[] { return this.made.filter((m): m is Texture => m instanceof CanvasTexture); }
 
-  set lit(lamp: number) { this.windows.emissiveIntensity = lamp * 2.6; }
+  set lit(lamp: number) { for (const look of [this.windows, ...this.bodies.map((h) => h.glass)]) look.emissiveIntensity = lamp * 2.6; }
 
   private sample: Uint8ClampedArray | null = null;
   /** One dot for every square of ground. */
@@ -195,7 +241,7 @@ export class Land {
     const { left, top, wide, tall, ground } = this.plan, across = wide * FINE, down = tall * FINE, count = (across + 1) * (down + 1), position = new Float32Array(count * 3), uv = new Float32Array(count * 2), index = new Uint32Array(across * down * 6);
     for (let r = 0, i = 0; r <= down; r++) for (let c = 0; c <= across; c++, i++) {
       const x = left + c / FINE, z = top + r / FINE;
-      position.set([x, this.banks.length ? this.heightAt(x, z) : 0, z], i * 3);
+      position.set([x, this.heightAt(x, z), z], i * 3);
       uv.set([c / across, 1 - r / down], i * 2);
       if (c === across || r === down) continue;
       index.set([i, i + across + 1, i + 1, i + 1, i + across + 1, i + across + 2], (r * across + c) * 6);
@@ -285,29 +331,34 @@ export class Land {
           shell.quad([[edge, head, z], [edge, peak - 0.07, top2], [edge, head, back], [edge, head, back]], [pale, pale, pale, pale], 0.8);
         }
       }
-      this.lamps.push(new Vector3(middle, 1.1, front + 0.9));
-      body.add(new Mesh(shell.geometry(), this.windows));
+      body.position.y = this.rise(middle, front + 0.2);
+      this.lamps.push(new Vector3(middle, body.position.y + 1.1, front + 0.9));
+      const walls = new Mesh(shell.geometry(), this.windows);
+      body.add(walls);
       for (const part of body.children) part.castShadow = part.receiveShadow = true;
       this.group.add(body);
-      this.bodies.push({ body, left: first.x, right: last.x + 1, back: start, front, tall: 1 });
+      const glass = surface({ side: DoubleSide, vertexColors: true, alphaTest: 0.01 });
+      glass.transparent = true;
+      this.made.push(glass);
+      this.bodies.push({ body, walls, glass, left: first.x, right: last.x + 1, back: start, front, seen: 1 });
     }
-    this.windows.map = map;
-    this.windows.emissiveMap = glow;
-    this.windows.emissive = paint(255, 206, 128);
+    for (const look of [this.windows, ...this.bodies.map((h) => h.glass)]) { look.map = map; look.emissiveMap = glow; look.emissive = paint(255, 206, 128); }
     this.made.push(map, glow);
   }
 
-  /** A house between the hero and the camera sinks out of the way, and rises again behind them. */
+  /** A house between the hero and the camera turns to glass, and turns solid again behind them. It always keeps its shape. */
   yield(x: number, z: number, dt: number): void {
     for (const h of this.bodies) {
-      const hiding = x > h.left - 1.3 && x < h.right + 1.3 && z < h.front - 0.6 && z > h.back - 4.4, to = hiding ? SUNK : 1;
-      if (h.tall === to) continue;
-      h.tall += (to - h.tall) * (1 - Math.exp(-dt * 7));
-      if (Math.abs(h.tall - to) < 0.004) h.tall = to;
-      h.body.scale.y = h.tall;
+      const hiding = x > h.left - 1.3 && x < h.right + 1.3 && z < h.front - 0.6 && z > h.back - 4.4, to = hiding ? GHOST : 1;
+      if (h.seen === to) continue;
+      h.seen += (to - h.seen) * (1 - Math.exp(-dt * 7));
+      if (Math.abs(h.seen - to) < 0.01) h.seen = to;
+      h.walls.material = h.seen < 1 ? h.glass : this.windows;
+      if (h.seen < 1) h.glass.opacity = h.seen;
+      for (const part of h.body.children) if (part !== h.walls) part.visible = h.seen > 0.7;
     }
   }
-  private readonly bodies: { body: Group; left: number; right: number; back: number; front: number; tall: number }[] = [];
+  private readonly bodies: { body: Group; walls: Mesh; /** What it wears while someone stands behind it. */ glass: ReturnType<typeof surface>; left: number; right: number; back: number; front: number; seen: number }[] = [];
 
   /** The blue glass in the walls, white on black. */
   private panes(): HTMLCanvasElement {
