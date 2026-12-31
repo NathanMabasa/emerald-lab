@@ -3,7 +3,8 @@ import { KIT, LEVEL, STARTERS } from './newcomer';
 import { type BagMemory, Pack } from './pack';
 import { ITEMS, ITEM_SIZE, words } from './party';
 import { type Paper, Pen } from './pen';
-import { ACCENT, DARK_INK, FAINT, INK, ON_LIGHT, PANEL, TALL, TYPE_COLOURS, TYPE_NAMES, WIDE, edge, slab, stage } from './windows';
+import { taps } from './taps';
+import { ACCENT, DARK_INK, FAINT, INK, ON_LIGHT, PANEL, TALL, TYPE_COLOURS, TYPE_NAMES, WIDE, edge, flood, slab, stage } from './windows';
 
 /** A new online player picks their first Pokemon and gets their starter kit here. */
 type G = CanvasRenderingContext2D;
@@ -71,6 +72,22 @@ export class Starter {
     g.restore();
   }
 
+  /** The same choice in the story, where Professor Birch's bag asks. The game keeps its own arrow and answer; this only shows them. */
+  mirror(g: G, m: Paper, { at, asking, yes }: { at: number; asking: boolean; yes: boolean }, fade: number, now: number): void {
+    if (now - this.seen > 500) this.slide = at;
+    this.at = at;
+    this.yes = yes;
+    this.part = asking ? 'asking' : 'looking';
+    this.borrowed = true;
+    this.draw(g, m, now);
+    this.borrowed = false;
+    this.part = 'closed';
+    if (asking) [true, false].forEach((answer, n) => { const { x, y, w, h } = this.button(answer); taps.line(answer ? 'yes' : 'no', n, yes ? 0 : 1, x, y, w, h); });
+    else STARTERS.forEach((_, n) => { const w = WIDE / STARTERS.length; taps.add(`starter${n}`, n * w, 90, w, TALL - 90, n === at ? 'A' : n < at ? 'Left' : 'Right'); });
+    if (fade < 0.98) flood(g, `rgba(0, 0, 0, ${1 - Math.max(0, fade)})`);
+  }
+  private borrowed = false;
+
   private column(n: number): number { return ((n + 0.5) / STARTERS.length) * WIDE; }
 
   private choices(g: G, m: Paper, now: number): void {
@@ -84,7 +101,7 @@ export class Starter {
       this.pen.middle(g, m, name, x + 8, y + 10, 2, here ? DARK_INK : INK, under);
       this.pen.chip(g, m, TYPE_NAMES[type] ?? '', x + 8 - (this.pen.width(m, TYPE_NAMES[type] ?? '', 2) + 16) / 2, y + 54, TYPE_COLOURS[type] ?? FAINT);
     });
-    this.pen.middle(g, m, this.fingers ? 'Tap to look, tap again to choose' : 'Left and right to look, A to choose', WIDE / 2, 588, 2, FAINT);
+    this.pen.middle(g, m, this.fingers ? this.borrowed ? 'Tap the one you want' : 'Tap to look, tap again to choose' : 'Left and right to look, A to choose', WIDE / 2, 588, 2, FAINT);
   }
 
   private monster(g: G, m: Paper, n: number, x: number, foot: number, size: number, lit: number, now: number): void {

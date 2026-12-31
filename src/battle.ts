@@ -116,7 +116,18 @@ export class Battle {
     this.picture.getContext('2d')?.putImageData(this.image, 0, 0);
     g.imageSmoothingEnabled = false;
     g.drawImage(this.picture, 0, 0, W * SCALE, H * SCALE);
+    if (display & 0xe000 && !glow) this.widen(g, allowed);
     this.drawDanger(g, now);
+  }
+
+  /** The game shuts its picture away with black at the start of a battle. On a wide screen the black goes on to both edges. */
+  private widen(g: CanvasRenderingContext2D, allowed: Uint8Array): void {
+    g.fillStyle = '#000';
+    for (const [column, x, wide] of [[0, -room.left, room.left], [W - 1, WIDE, room.right]] as const) for (let y = 0, from = -1; y <= H; y++) {
+      const hidden = y < H && !((allowed[y * W + column] ?? 0) & (1 << BACKDROP));
+      if (hidden && from < 0) from = y;
+      if (!hidden && from >= 0) { g.fillRect(x - 1, from * SCALE, wide + 2, (y - from) * SCALE); from = -1; }
+    }
   }
 
   private settle(beside: ImageData, { theirs, ours, words }: NonNullable<Battle['apart']>): void {

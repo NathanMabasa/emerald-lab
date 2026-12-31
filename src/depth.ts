@@ -41,11 +41,13 @@ const CB2_ADDRESS = 0x22c4, FRAME_COUNTER = 0x22e0;
 /** Start menu and Birch, title, intro, then Hall of Fame and credits. */
 const OPENINGS = [[0x0802f6b0, 0x08032000], [0x080aa7a4, 0x080aafa4], [0x0816cbe8, 0x081700f8], [0x08173560, 0x08177558]] as const;
 const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, BAG = 0x081aad5d, SUMMARY = 0x081bfab5, CARD = 0x080c2711, DEX = 0x080bb775, SHOP = 0x080dfd65, OPTIONS = 0x080ba4b1, MEETING_BIRCH = 0x0802f6b1;
+/** Birch's bag: the screen itself, then its steps while the player looks and while it asks if they are sure. */
+const BAG_OF_THREE = 0x081341e1, OPENS_BAG = 0x08133f0d, STARTER_CHOSEN = 0x080b1159, FIRST_BATTLE = 0x080b11a9, LOOKS = [0x081341fc, 0x08134690] as const, SURE = [0x08134390, 0x081344ac] as const, ANSWER = 0x3cd92;
 /** Pages of our own that spread to the right. The widest picture is a little wider than any phone. */
 const PAGES = new Set<number>([PARTY_MENU, BAG, SUMMARY, CARD, DEX, SHOP, OPTIONS]), MOST_WIDE = 1500;
 /** An evolution at home, and one that happens in a trade. */
 const EVOLVING = new Set([0x0813e3a5, 0x0813e3c1]), EVOLVING_STEPS = [[0x0813e3d0, 0x08140000]] as const;
-const SETTING_UP = new Set([0x08036761, 0x08036fad, 0x08137201, 0x081b01e1, 0x081b7f35, 0x080a92f9, 0x080a933d, 0x08059d41, 0x08059d51, 0x081aab9d, 0x081aad8d, 0x080bb535, 0x080dfd95]), MAP_CODE = 0x08085dc0, MAP_CODE_END = 0x08086300;
+const SETTING_UP = new Set<number>([OPENS_BAG, 0x08036761, 0x08036fad, 0x08137201, 0x081b01e1, 0x081b7f35, 0x080a92f9, 0x080a933d, 0x08059d41, 0x08059d51, 0x081aab9d, 0x081aad8d, 0x080bb535, 0x080dfd95]), MAP_CODE = 0x08085dc0, MAP_CODE_END = 0x08086300;
 
 /** Emerald leaves two bytes unused between the player's options and their Pokedex. The first one holds the art. */
 const GENDER = 8, ART_MARK = 0x16, ART_MARKS = { game: 0xe1, black: 0xb1 } as const;
@@ -63,7 +65,7 @@ const WAYS: (Way | undefined)[] = [undefined, 'down', 'up', 'left', 'right'];
 const FLOAT_SPRITE = 0x1a, WATERLINE = 52;
 const SURFING = 8, CONTROLS_LOCKED = 0xf2c, SURF_BADGE = 0x1270 + 0x10d, SURF_BADGE_BIT = 8, KEEP_HERO = 2500, NOTICE = 3200;
 const REFLECTED = 120, SAME_COLOURS = 0.6, FEW_COLOURS = 24;
-const NEARLY_BLACK = 0.35, LEAVING = 2000, LOST = 1200, HOLD = 4000;
+const NEARLY_BLACK = 0.35, LEAVING = 2000, LOST = 1200, HOLD = 4000, BRIDGE = 700, SHUT_AFTER = 420, SHUT_IN = 420;
 // The game's own "does anyone know Surf?" check. The A button and the party menu both ask it, so the size rule lives here.
 // Without a Surf Pokemon to show, the hero would sit on the game's plain blue shape.
 const STAND_IN: Surfer = { dex: 320, shiny: false, name: 'WAILMER', metres: 2 };
@@ -75,6 +77,7 @@ const VARS = 0x139c, SPENT = 0xfc;
 const STANDS_AT = 0x0b, WATER_LEVEL = 1, GROUND_LEVEL = 3, WET_MS = 20_000, ASK_AGAIN = 150, UNUSED = 0xff;
 const STEPS: Record<Way, readonly [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 interface Hero { float: number; tile: number; bank: number; way: Way; step: number; gait: Gait }
+const MOST_STUMBLES = 4, PATIENCE = 1500;
 /** Leaves room for thumbs on either side. */
 const FRAMED = { wide: 888, tall: 592 };
 const TASKS = 0x5e00, TASK_SIZE = 0x28, ASK_GENDER = 0x08030dc9, ASK_NAME = 0x08030fd5, CHOSEN = 6, MENU_OPENS = 0x0802fba5, MENU_LISTENS = 0x0803024d, MENU_ENDS = 0x080305a4, UNFADED = 0x37714, FADED = 0x37b14;
@@ -490,7 +493,18 @@ export class DepthView {
   /** True while the game is showing words or a choice on the map. */
   get talking(): boolean { return this.windows.open; }
 
+  /** Draws this moment of the game. Once the story has begun the game's own picture never shows by itself: the last one of ours stays up, and a page that lasts is set into our stage. */
   private paint(): boolean {
+    const was = this.solid, now = performance.now();
+    if (this.compose()) { this.composedAt = now; return true; }
+    if (!this.hw || !this.on || !this.solid3d || this.opening || !this.black.ready) return false;
+    if (now - this.composedAt < BRIDGE) { this.solid = was; return true; }
+    const ctx = this.out.getContext('2d');
+    return ctx !== null && this.frame(ctx);
+  }
+  private composedAt = -Infinity;
+
+  private compose(): boolean {
     this.solid = false;
     taps.clear();
     const canvas = this.out.getContext('2d');
@@ -511,7 +525,7 @@ export class DepthView {
       flood(ctx, '#000');
       return true;
     }
-    if (empty || (dispcnt & 7) !== 0) return false;
+    if (empty || ((dispcnt & 7) !== 0 && callback !== IN_BATTLE)) return false;
     this.battle.changing = EVOLVING.has(this.callback) ? this.evolving() : [];
     if (this.battle.changing.length && this.solid3d) { const shown = this.drawBattle(ctx); this.battle.answers(); return shown; }
     if (this.callback === IN_BATTLE && this.solid3d) return this.drawDex(ctx) || this.drawBattle(ctx);
@@ -520,6 +534,8 @@ export class DepthView {
     if (this.callback === SUMMARY || this.callback === CARD) return this.drawPages(ctx, this.callback === CARD);
     if (this.callback === DEX) return this.drawDex(ctx);
     if (this.callback === SHOP) return this.drawShop(ctx);
+    if (this.callback === BAG_OF_THREE && this.black.ready) return this.drawThree(ctx);
+    if (this.callback === STARTER_CHOSEN || this.callback === FIRST_BATTLE) { this.shut(ctx, performance.now() - this.startedAt + SHUT_AFTER); return true; }
     if (this.callback === OPTIONS && this.black.ready) { this.options.draw(ctx, { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw }, this.black, this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw })); return true; }
     if (this.callback === NAMING && this.black.ready) return this.naming.draw(ctx, { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw }, this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }));
     if (this.callback === MEETING_BIRCH && this.chooser.open) { this.chooser.draw(ctx, { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw }, this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), performance.now()); return true; }
@@ -539,15 +555,18 @@ export class DepthView {
     let { map, actors } = look();
     // The game runs on its own thread; if it scrolled while we were reading, read again so the ground and the people stay in step.
     if (scroll().join() !== `${sx},${sy}`) { [sx, sy] = scroll(); ({ map, actors } = look()); }
-    if (!starting) this.track(sx, sy);
+    if (this.arriving) actors = actors.filter((a) => a.hero);
+    if (!starting) { this.track(sx, sy); this.startedAt = now; }
     if (map && standing && this.modelled() && this.attempt((d) => d.walk({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, this.setting(), actors, light, this.unlit(), brightness, now))) {
       this.wipe(ctx);
       this.solid = true;
+      if (starting) { this.shut(ctx, now - this.startedAt); return true; }
       this.drawOverlay(ctx, colours, dispcnt);
       this.drawBreath(ctx, now);
       this.drawNotice(ctx, now);
       return true;
     }
+    if (this.solid3d && this.expected(now)) { flood(ctx, '#000'); return true; }
     if (map && standing) {
       this.world.render(ctx, { u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, colours, map, actors, light, room, outdoors ? { water: lit ? this.water : 'calm', lit: brightness, now } : null, outdoors);
       this.drawLight(ctx, light);
@@ -559,8 +578,6 @@ export class DepthView {
       this.drawNotice(ctx, now);
       return true;
     }
-    // Between two places there is nothing to show yet, and the old flat view must not flash up.
-    if (this.modelled() && this.solid3d) { flood(ctx, '#000'); return true; }
     const solid = map && u8[hw.wram + MAP_TYPE] !== UNDERGROUND ? this.findSolid(map) : [];
     this.drawStanding(colours, dispcnt, solid);
     const left = WIDE / 2 - (W / 2) * ZOOM, top = this.out.height / 2 - (H / 2) * ZOOM;
@@ -585,6 +602,19 @@ export class DepthView {
     this.drawNotice(ctx, now);
     return true;
   }
+
+  /** Slanted shutters close over the whole width as a battle starts, and stay shut until it is ready. */
+  private shut(g: CanvasRenderingContext2D, since: number): void {
+    const t = Math.max(0, Math.min(1, (since - SHUT_AFTER) / SHUT_IN)), wide = this.out.width, reach = (wide / 2 + TALL * 0.2) * t * t * (3 - 2 * t), lean = TALL * 0.1;
+    if (since < SHUT_AFTER) { flood(g, `rgba(255, 255, 255, ${0.5 * Math.abs(Math.sin((since / SHUT_AFTER) * Math.PI * 2))})`); return; }
+    g.fillStyle = '#000';
+    for (const [edge, way] of [[-room.left, 1], [wide - room.left, -1]] as const) {
+      g.beginPath();
+      g.moveTo(edge - way * lean * 2, 0); g.lineTo(edge + way * reach - lean, 0); g.lineTo(edge + way * reach + lean, TALL); g.lineTo(edge - way * lean * 2, TALL);
+      g.fill();
+    }
+  }
+  private startedAt = 0;
 
   private connect(now: number): boolean {
     if (!this.u8.length) return false;
@@ -619,6 +649,19 @@ export class DepthView {
     let used = 0;
     for (let k = 0; k < 512; k++) if (this.u16[at + k]) used++;
     return used >= FEW_COLOURS;
+  }
+
+  /** Professor Birch's bag, with the three Pokemon to choose from. */
+  private drawThree(ctx: CanvasRenderingContext2D): boolean {
+    const { u8, u16, u32 } = this, hw = this.hw as Hardware;
+    for (let at = hw.iwram + TASKS, n = 0; n < 16; n++, at += TASK_SIZE) {
+      const step = u32[at >> 2] ?? 0;
+      if (u8[at + 4] !== 1 || step < LOOKS[0] || step >= LOOKS[1]) continue;
+      this.startedAt = performance.now();
+      this.starter.mirror(ctx, { u8, u16, u32, ...hw }, { at: Math.min(2, u16[(at + 8) >> 1] ?? 0), asking: step >= SURE[0] && step < SURE[1], yes: !u8[hw.wram + ANSWER] }, this.battle.fade({ u8, u16, ...hw }, 0, 256), performance.now());
+      return true;
+    }
+    return false;
   }
 
   private drawBag(ctx: CanvasRenderingContext2D): boolean {
@@ -709,8 +752,9 @@ export class DepthView {
   private drawBattle(ctx: CanvasRenderingContext2D): boolean {
     const { u8, u16, u32 } = this, hw = this.hw as Hardware, type = u8[hw.wram + MAP_TYPE] ?? 0, outdoors = OUTDOORS.has(type);
     const terrain = outdoors ? 'field' : type === UNDERGROUND ? 'cave' : type === UNDERWATER ? 'deep' : 'room', map = this.savedMap();
-    if (!map) return false;
-    const now = this.fought = performance.now(), light = this.sky.update(now, outdoors, u8[this.saved() + WEATHER] ?? 0), { pan, zoom, shakeX, shakeY } = this.battle.camera(now), memory = { u8, u16, ...hw };
+    const now = this.fought = performance.now();
+    if (!map || (!this.modelled() && this.expected(now))) { flood(ctx, '#000'); return true; }
+    const light = this.sky.update(now, outdoors, u8[this.saved() + WEATHER] ?? 0), { pan, zoom, shakeX, shakeY } = this.battle.camera(now), memory = { u8, u16, ...hw };
     if (this.modelled() && this.attempt((d) => d.fight({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, terrain, light, { pan, zoom, shake: shakeX }, this.battle.fade(memory), now))) {
       this.solid = true;
       this.wipe(ctx);
@@ -740,15 +784,33 @@ export class DepthView {
   }
 
   /** Draws the solid world. If it cannot, the normal view draws this same picture instead. */
-  private attempt(draw: (d: Diorama) => void): boolean {
+  private attempt(draw: (d: Diorama) => boolean): boolean {
     const d = this.diorama;
     if (!d) return false;
-    try { draw(d); } catch (e) { console.error(e); d.failed = true; }
+    try { if (draw(d)) this.stumbles = 0; } catch (e) {
+      console.error(e);
+      if (++this.stumbles > MOST_STUMBLES) d.failed = true; else d.renew();
+    }
     return !d.failed;
   }
 
+  private stumbles = 0;
+  private lostAt = 0;
+
+  /** True while the solid world can still be counted on. The phone may keep the graphics chip for good, and then the flat view must take over. */
+  private expected(now: number): boolean {
+    if (!this.diorama || this.diorama.failed) return false;
+    if (this.diorama.ready) { this.lostAt = 0; return true; }
+    this.lostAt ||= now;
+    return now - this.lostAt < PATIENCE;
+  }
+
   /** True in the places the solid world covers. */
-  private modelled(): boolean { return this.diorama?.ready === true; }
+  private modelled(): boolean {
+    if (this.diorama?.ready !== true) return false;
+    this.lostAt = 0;
+    return true;
+  }
 
   /** How many squares a dark cave lets the hero see, or 0 in the light. */
   private unlit(): number { return SIGHT[this.u8[this.saved() + FLASH] ?? 0] ?? 0; }
@@ -816,7 +878,10 @@ export class DepthView {
   }
 
   private pixel(bg: number, x: number, y: number): number {
-    const { io, vram } = this.hw as Hardware, control = this.u16[(io >> 1) + 4 + bg] ?? 0;
+    const { io, vram } = this.hw as Hardware, mode = (this.u16[io >> 1] ?? 0) & 7;
+    // Turned and stretched layers are laid out differently, and read this way they would be noise.
+    if (mode && (mode === 1 ? bg === 2 : bg > 1)) return 0;
+    const control = this.u16[(io >> 1) + 4 + bg] ?? 0;
     const sx = x + (this.u16[(io >> 1) + 8 + bg * 2] ?? 0), sy = y + (this.u16[(io >> 1) + 9 + bg * 2] ?? 0);
     const wide = control & 0x4000 ? 1 : 0, block = ((control >> 8) & 31) + (wide && sx & 256 ? 1 : 0) + (control & 0x8000 && sy & 256 ? 1 + wide : 0);
     const entry = this.u16[(vram + block * 0x800 + ((sy >> 3) & 31) * 64 + ((sx >> 3) & 31) * 2) >> 1] ?? 0;
