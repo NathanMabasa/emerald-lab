@@ -1,4 +1,4 @@
-/** Swimming without a Pokemon: the words and steps the game runs, and which shores the swimmer may climb out on. */
+/** Swimming without a Pokemon: the words and steps the game runs, and how long a breath lasts. */
 const LOCK = 0x69, SAY = 0x0f, ASK = 0x09, YES_OR_NO = 5, COMPARE = 0x21, GO_IF = 0x06, EQUAL = 1, EFFECT = 0x9c, INTO_WATER = 9, RELEASE = 0x6b, END = 0x02;
 const MESSAGE = 0x67, SHOWN = 0x66, BUTTON = 0x6d, GO = 0x05, BLACKS_OUT = 0x082736e0;
 /** How long a swimmer lasts in calm water, in the game's own frames: half a minute. */
@@ -31,18 +31,3 @@ export function drown(at: number): Uint8Array {
 
 /** How much breath a stretch of swimming takes. Rough water takes it faster. */
 export function spent(frames: number, water: 'calm' | 'choppy' | 'rough'): number { return frames * (water === 'rough' ? 3 : water === 'choppy' ? 2 : 1); }
-
-/** Every square that can be walked to from `start`, without passing anyone or anything in `blocked`. Squares are numbered row by row. */
-export function shore(width: number, height: number, start: number, walkable: (square: number) => boolean, blocked: ReadonlySet<number>): Uint8Array {
-  const found = new Uint8Array(width * height), queue = [start];
-  found[start] = 1;
-  for (let at = queue.pop(); at !== undefined; at = queue.pop()) {
-    const x = at % width;
-    for (const next of [at - width, at + width, x > 0 ? at - 1 : -1, x < width - 1 ? at + 1 : -1]) {
-      if (next < 0 || next >= found.length || found[next] || blocked.has(next) || !walkable(next)) continue;
-      found[next] = 1;
-      queue.push(next);
-    }
-  }
-  return found;
-}

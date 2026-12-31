@@ -15,10 +15,12 @@
     </header>
     <div id="play">
     <section id="loading" aria-label="Loading" hidden>
-      <canvas aria-hidden="true"></canvas>
+      <canvas class="far" aria-hidden="true"></canvas><canvas class="near" aria-hidden="true"></canvas>
+      <canvas class="signal" width="16" height="16" role="img" aria-label="Online"></canvas>
+      <p class="leave">Tap to go back</p>
       <div class="progress"><p class="step"></p><div role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100"><i></i></div></div>
     </section>
-    <main id="stage" data-filter="sharp"><canvas id="screen" width="240" height="160" tabindex="0" aria-label="Game screen"></canvas><canvas id="scene" aria-hidden="true" hidden></canvas><canvas id="view" hidden></canvas><section id="bout" aria-label="Battle" hidden></section></main>
+    <main id="stage"><canvas id="around" width="240" height="160" aria-hidden="true"></canvas><canvas id="screen" width="240" height="160" tabindex="0" aria-label="Game screen"></canvas><canvas id="scene" aria-hidden="true" hidden></canvas><canvas id="view" hidden></canvas><section id="bout" aria-label="Battle" hidden></section><section id="menu" aria-label="Menu" hidden></section><button type="button" id="back" tabindex="-1" aria-label="Back" hidden></button></main>
     <div id="pad" role="group" aria-label="Game controls">
       <div class="steer" data-zone="steer"><div class="cross" data-part-of-pad="cross"><svg viewBox="0 0 120 120" aria-hidden="true">
         <defs>
@@ -36,13 +38,13 @@
         <button type="button" tabindex="-1" class="a" data-part-of-pad="A" data-lights="A">A</button>
       </div>
       <div class="small">
-        <button type="button" tabindex="-1" data-zone="Select" data-lights="Select">SELECT</button>
-        <button type="button" tabindex="-1" data-zone="Start" data-lights="Start">START</button>
+        <button type="button" tabindex="-1" data-zone="Select" data-lights="Select" aria-label="Use registered item">ITEM</button>
+        <button type="button" tabindex="-1" data-zone="Start" data-lights="Start">MENU</button>
       </div>
     </div>
     </div>
     <button type="button" id="options" aria-controls="sheet" aria-expanded="false">
-      <span class="done">Done</span><span class="alone">Save slots</span><span class="shared">Online</span>
+      <span class="done">Done</span><span class="alone">Save slots</span>
     </button>
     <footer id="sheet" aria-label="Settings">
       <h2 class="heading for-title">Settings</h2>
@@ -59,13 +61,10 @@
           <button id="full" class="needs-game" disabled>Full screen</button>
         </div>
       </section>
-      <section class="for-title">
-        <h2>Game</h2>
-        <div class="line"><span>Speed</span><select id="speed"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option></select></div>
-        <div class="line"><span>View</span><select id="camera"><option value="3d">3D</option><option value="hd">HD test</option><option value="depth">Flat</option><option value="classic">Classic</option></select></div>
-        <div class="line"><span>Look</span><select id="look"><option value="game">Original</option><option value="black">New</option></select></div>
-        <div class="line alone"><span>Time</span><select id="time"><option value="auto">Real</option><option value="7">Dawn</option><option value="12">Day</option><option value="18">Dusk</option><option value="23">Night</option></select></div>
-        <div class="line"><span>Picture</span><select id="filter"><option value="sharp">Sharp</option><option value="soft">Soft</option><option value="lcd">Retro</option></select></div>
+      <section class="for-title app-only">
+        <h2>Online story</h2>
+        <p>Online has a story of its own. Deleting it lets you pick a new trainer and starter. Your offline story is not touched.</p>
+        <div class="more"><button id="forget">Delete online story</button></div>
       </section>
       <p class="keys">Arrows move, X is A, Z is B, Enter is Start, Backspace is Select. Hold Space to fast-forward. Controllers work too.</p>
       <p id="details"></p>

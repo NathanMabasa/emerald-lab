@@ -1,3 +1,5 @@
+import { Ahead } from './ahead';
+import { Naming } from './naming';
 import { type Friend, type Place } from './friend';
 import { Font } from './font';
 import { type Air, type Light, Sky } from './sky';
@@ -9,21 +11,25 @@ import { bringHome, handOver } from './newcomer';
 import { Starter } from './starter';
 import type { Art, Look, Slot } from './hero';
 import { Battle } from './battle';
+import { cure, shake } from './cures';
 import { openMirageIsland } from './mirage';
 import { QUIT, addQuit } from './quit';
-import { BREATH, drown, goSwimming, shore, spent } from './swim';
+import { BREATH, drown, goSwimming, spent } from './swim';
 import { NEEDS, type Surfer, type Water, findSurfer, waterFor } from './surf';
 import { Card } from './card';
 import { Dex } from './dex';
+import { Options } from './options';
 import { Shop } from './shop';
 import { Pack } from './pack';
 import { Roster } from './roster';
-import { Windows } from './windows';
+import { taps } from './taps';
+import { TALL, WIDE, Windows, flood, lay, room, stage } from './windows';
 import { Summary } from './summary';
 import type { Ask, Ball, Turn } from './bout';
 import { type Strip, gather, join } from './pieces';
 import type { Diorama, Setting } from './diorama';
-import { MOVES, MOVE_NAME, MOVE_NAMES, MOVE_SIZE, words } from './party';
+import type { Rest } from './menu';
+import { MOVES, MOVE_NAME, MOVE_NAMES, MOVE_SIZE, type Member, readParty, words } from './party';
 import { type Live, People } from './people';
 import { type Actor, type MapView, PEOPLE, World } from './world';
 
@@ -34,7 +40,11 @@ const CB2_ADDRESS = 0x22c4, FRAME_COUNTER = 0x22e0;
 // Value the US release holds at that address while the player is on the map.
 /** Start menu and Birch, title, intro, then Hall of Fame and credits. */
 const OPENINGS = [[0x0802f6b0, 0x08032000], [0x080aa7a4, 0x080aafa4], [0x0816cbe8, 0x081700f8], [0x08173560, 0x08177558]] as const;
-const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, BAG = 0x081aad5d, SUMMARY = 0x081bfab5, CARD = 0x080c2711, DEX = 0x080bb775, SHOP = 0x080dfd65, MEETING_BIRCH = 0x0802f6b1;
+const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, BAG = 0x081aad5d, SUMMARY = 0x081bfab5, CARD = 0x080c2711, DEX = 0x080bb775, SHOP = 0x080dfd65, OPTIONS = 0x080ba4b1, MEETING_BIRCH = 0x0802f6b1;
+/** Pages of our own that spread to the right. The widest picture is a little wider than any phone. */
+const PAGES = new Set<number>([PARTY_MENU, BAG, SUMMARY, CARD, DEX, SHOP, OPTIONS]), MOST_WIDE = 1500;
+/** An evolution at home, and one that happens in a trade. */
+const EVOLVING = new Set([0x0813e3a5, 0x0813e3c1]), EVOLVING_STEPS = [[0x0813e3d0, 0x08140000]] as const;
 const SETTING_UP = new Set([0x08036761, 0x08036fad, 0x08137201, 0x081b01e1, 0x081b7f35, 0x080a92f9, 0x080a933d, 0x08059d41, 0x08059d51, 0x081aab9d, 0x081aad8d, 0x080bb535, 0x080dfd95]), MAP_CODE = 0x08085dc0, MAP_CODE_END = 0x08086300;
 
 /** Emerald leaves two bytes unused between the player's options and their Pokedex. The first one holds the art. */
@@ -43,6 +53,7 @@ const SAVE_POINTER = 0x5d8c, SETTINGS_POINTER = 0x5d90, MAP_LAYOUT = 0x5dc0, MAP
 const OUTDOORS = new Set([1, 2, 3, 6]); // town, city, route, ocean route
 const ROOM = 8, UNDERGROUND = 4, UNDERWATER = 5, MAP_HEADER = 0x37318, SETTLE_FRAMES = 12;
 const HERO_X = 112, HERO_Y = 72;
+const signed = (v = 0) => (v << 16) >> 16;
 // Black draws people 26 pixels tall; Emerald draws them 21.
 // The hero sits on top of a Pokemon while swimming, so at full size the pair would tower over everyone else.
 const HERO_SIZE = 21 / 26, SWIM_SIZE = 0.88;
@@ -58,12 +69,14 @@ const NEARLY_BLACK = 0.35, LEAVING = 2000, LOST = 1200, HOLD = 4000;
 const STAND_IN: Surfer = { dex: 320, shiny: false, name: 'WAILMER', metres: 2 };
 const KNOWS_SURF = 0x8be00, ASKS = 0x2008b530, ANSWERS_NO = 0x47702000;
 /** The game's own steps for setting out over water, and its questions about wild Pokemon and climbing out. */
-const SURF_STEPS = 0x55c4e4, SURF_STEP = [0x80b8e15, 0x80b8e61, 0x80b8ea9, 0x80b8f25] as const, MEETS_WILD = 0xb5288, MEETS = 0x464fb5f0, LEAVES_WATER = 0x8b1bc, LEAVES = 0x400b570;
-/** Numbers the game saves but never uses. They remember where a swimmer went in, and how much breath is gone. */
-const VARS = 0x139c, SHORE_MAP = 0xfd, SHORE_X = 0xfe, SHORE_Y = 0xff, SPENT = 0xfc;
+const SURF_STEPS = 0x55c4e4, SURF_STEP = [0x80b8e15, 0x80b8e61, 0x80b8ea9, 0x80b8f25] as const, MEETS_WILD = 0xb5288, MEETS = 0x464fb5f0;
+/** A number the game saves but never uses. It remembers how much breath is gone. */
+const VARS = 0x139c, SPENT = 0xfc;
 const STANDS_AT = 0x0b, WATER_LEVEL = 1, GROUND_LEVEL = 3, WET_MS = 20_000, ASK_AGAIN = 150, UNUSED = 0xff;
 const STEPS: Record<Way, readonly [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 interface Hero { float: number; tile: number; bank: number; way: Way; step: number; gait: Gait }
+/** Leaves room for thumbs on either side. */
+const FRAMED = { wide: 888, tall: 592 };
 const TASKS = 0x5e00, TASK_SIZE = 0x28, ASK_GENDER = 0x08030dc9, ASK_NAME = 0x08030fd5, CHOSEN = 6, MENU_OPENS = 0x0802fba5, MENU_LISTENS = 0x0803024d, MENU_ENDS = 0x080305a4, UNFADED = 0x37714, FADED = 0x37b14;
 
 /** The truck every new story begins in, and the script the game is running. */
@@ -74,10 +87,10 @@ const SPARE = 0xf00000;
 const SWIM_SCRIPT = SPARE + 0x400, DROWN_SCRIPT = SPARE + 0x600;
 /** Where the running game puts SAVE in its START menu, and the instruction that does nothing instead. */
 const ADDS_SAVE = 0x09f518, SAVE_ROW = [0x2005, 0xf7ff, 0xffc9] as const, NOTHING = 0x46c0;
-const MENU_STEP = 0x5df4, MENU_WAITS = 0x0809fac5, MENU_CURSOR = 0x3760e, MENU_ROWS = 0x37610;
+const MENU_STEP = 0x5df4, MENU_WAITS = 0x0809fac5, MENU_CURSOR = 0x3760e, MENU_ROWS = 0x37610, MENU_COUNT = 0x3760f, PLACE_NAMES = 0x5a147c, NAMING = 0x080e4f59;
 
 /** How far each of the game's cave darkness levels reaches, in squares. Level 0 is lit. */
-const FLASH = 0x30, SIGHT = [0, 4.5, 4, 3.5, 3, 2.5, 2, 1.5, 0.5] as const;
+const FLASH = 0x30, WEATHER = 0x2e, SIGHT = [0, 4.5, 4, 3.5, 3, 2.5, 2, 1.5, 0.5] as const;
 
 interface Square { x: number; top: number }
 interface Hardware { rom: number; io: number; iwram: number; wram: number; palette: number; vram: number; oam: number }
@@ -92,12 +105,15 @@ export class DepthView {
   /** The solid world of the HD test, once it has loaded, and whether it drew the last picture. */
   diorama: Diorama | null = null;
   solid = false;
+  /** Showing a page the game draws itself, which has nothing of ours to tap. */
+  bare = false;
+  /** The game's own picture. */
+  original: HTMLCanvasElement | null = null;
+  private counted: { at: number; team: Member[] } = { at: -Infinity, team: [] };
   private wetAt = -Infinity;
-  private shoreKey = '';
   aloud: ((text: string) => void) | null = null;
   private ticks = -1;
   private asked: { at: number; surfer: Surfer | null } = { at: -Infinity, surfer: null };
-  private home: Uint8Array = new Uint8Array(0);
   private readonly world = new World();
   private readonly people = new People();
   private readonly battle: Battle;
@@ -107,6 +123,7 @@ export class DepthView {
   private readonly card = new Card();
   private readonly dex = new Dex();
   private readonly shop = new Shop();
+  private readonly options = new Options();
   readonly chooser: Chooser;
   readonly start = new StartMenu();
   readonly starter: Starter;
@@ -117,6 +134,8 @@ export class DepthView {
   private shownAt = 0;
   private drawnAt = -Infinity;
   private unsettled = 0;
+  private readonly naming: Naming;
+  private readonly ahead = new Ahead();
   private candidates: { hw: Hardware; frame: number }[] = [];
   readonly sky = new Sky();
   private travelled = { x: 0, y: 0, sx: 0, sy: 0 };
@@ -138,12 +157,14 @@ export class DepthView {
   private readonly standing = Object.assign(document.createElement('canvas'), { width: W, height: GROUND_H });
   private readonly shade = Object.assign(document.createElement('canvas'), { width: W, height: GROUND_H });
   private still: { view: MapView; key: string } | null = null;
-  private anchor: { x: number; y: number; dx: number; dy: number; map: string } | null = null;
+  /** `from` is where the hero last stood still with the picture in step. */
+  private anchor: { x: number; y: number; dx: number; dy: number; map: string; from: string } | null = null;
 
   constructor(private readonly out: HTMLCanvasElement, private readonly black: Black, private readonly look: Look) {
     this.battle = new Battle(black, look);
     this.roster = new Roster(black);
     this.chooser = new Chooser(black, look);
+    this.naming = new Naming(black, look);
     this.starter = new Starter(black);
     out.width = W * SCALE;
     out.height = H * SCALE;
@@ -206,6 +227,24 @@ export class DepthView {
     return this.u32[(iwram + MENU_STEP) >> 2] === MENU_WAITS && this.u8[wram + MENU_ROWS + (this.u8[wram + MENU_CURSOR] ?? 0)] === QUIT;
   }
 
+  /** The START menu while it waits for a choice, with what a player wants to know at a glance. */
+  rest(): Rest | null {
+    if (!this.hw || !this.resting) return null;
+    const { iwram, wram, rom } = this.hw, { u8, u32 } = this;
+    if (u32[(iwram + MENU_STEP) >> 2] !== MENU_WAITS) return null;
+    const name = (u32[(rom + PLACE_NAMES + (u8[wram + MAP_HEADER + 0x14] ?? 0) * 8 + 4) >> 2] ?? 0) - 0x08000000, now = performance.now();
+    if (now - this.counted.at > ASK_AGAIN * 4) this.counted = { at: now, team: readParty(u8, wram, rom) };
+    return { rows: [...u8.subarray(wram + MENU_ROWS, wram + MENU_ROWS + Math.min(9, u8[wram + MENU_COUNT] ?? 0))], cursor: u8[wram + MENU_CURSOR] ?? 0, place: name > 0 && name < 0x1000000 ? words(u8, rom + name, 20) : '', clock: this.sky.clock, weather: this.sky.sign, team: this.counted.team, girl: this.look.slot === 'girl' };
+  }
+
+  pointMenu(row: number): void { if (this.hw) this.u8[this.hw.wram + MENU_CURSOR] = row; }
+
+  /** True on foot, where holding B runs. On a bike it means something else. */
+  get afoot(): boolean { return this.free && ((this.u8[(this.hw as Hardware).wram + AVATAR] ?? 0) & 0x0e) === 0; }
+
+  /** True where going back is worth a button: any menu or page, and any list of choices on the map. */
+  get menus(): boolean { return this.travelling ? this.talking && taps.choosing : (this.callback !== NAMING && !this.opening && this.callback !== BATTLE_STARTING && this.callback !== IN_BATTLE) || this.callback === IN_BATTLE; }
+
   /** The seconds on the game's own play clock, which stand still when the game does. */
   get clock(): number {
     if (!this.hw) return 0;
@@ -253,14 +292,14 @@ export class DepthView {
   }
 
   private drawStart(ctx: CanvasRenderingContext2D): boolean {
-    const hw = this.hw as Hardware, { u8, u32, u16 } = this, settings = hw.wram + (u32[(hw.iwram + SETTINGS_POINTER) >> 2] ?? 0) - 0x02000000, scrolled = u16[(hw.io >> 1) + 9] ?? 0;
-    this.start.draw(ctx, { u8, rom: hw.rom, frame: Math.min(19, (u8[settings + 0x14] ?? 0) >> 3), pixel: (x, y) => this.pixel(0, x, y - scrolled), colours: this.colours() });
+    const hw = this.hw as Hardware, { u8, u32, u16 } = this, scrolled = u16[(hw.io >> 1) + 9] ?? 0;
+    this.start.draw(ctx, { paper: { u8, u16, u32, ...hw }, pixel: (x, y) => this.pixel(0, x, y - scrolled), colours: this.colours() }, performance.now());
     return true;
   }
 
   /** Moves the weather and the sea on. This runs in every view, so changing the view cannot calm the water. */
   private weather(now: number): { outdoors: boolean; light: Air } {
-    const outdoors = OUTDOORS.has(this.u8[(this.hw as Hardware).wram + MAP_TYPE] ?? 0), light = this.sky.update(now, outdoors);
+    const outdoors = OUTDOORS.has(this.u8[(this.hw as Hardware).wram + MAP_TYPE] ?? 0), light = this.sky.update(now, outdoors, this.u8[this.saved() + WEATHER] ?? 0);
     this.watchWater(waterFor(light));
     this.guardSurf(outdoors);
     this.guardSwim();
@@ -309,14 +348,9 @@ export class DepthView {
     return need ? { stay: `The water is too ${this.water} to swim. You need a big Water Pokemon that knows SURF.` } : 'swim';
   }
 
-  /** Has the game ask, and then take the hero into the water without a Pokemon. The save itself remembers where they went in. */
+  /** Has the game ask, and then take the hero into the water without a Pokemon. They may climb out on any shore. */
   swim(): void {
-    const map = this.savedMap(), save = this.saved(), vars = (save + VARS) >> 1;
-    if (!map) return;
-    this.u16[vars + SHORE_MAP] = ((this.u8[save + 4] ?? 0) << 8) | (this.u8[save + 5] ?? 0);
-    this.u16[vars + SHORE_X] = map.heroX;
-    this.u16[vars + SHORE_Y] = map.heroY;
-    this.u16[vars + SPENT] = 0;
+    this.u16[((this.saved() + VARS) >> 1) + SPENT] = 0;
     this.guardSwim();
     this.run(SWIM_SCRIPT);
   }
@@ -330,7 +364,6 @@ export class DepthView {
     if (this.u32[steps + 2] === jump && this.u32[steps + 3] === end) { this.u32[steps] = alone ? jump : pose; this.u32[steps + 1] = alone ? end : show; }
     const early = alone && swimming && !this.badge;
     this.answer(MEETS_WILD, MEETS, !early);
-    this.answer(LEAVES_WATER, LEAVES, !early || this.ashore());
     if (alone && swimming) { this.wetAt = performance.now(); this.breathe(); } else this.ticks = -1;
   }
 
@@ -353,7 +386,7 @@ export class DepthView {
   /** What is left of the swimmer's breath. */
   private drawBreath(g: CanvasRenderingContext2D, now: number): void {
     if (!this.hw || !this.free || !this.alone || !((this.u8[this.hw.wram + AVATAR] ?? 0) & SURFING)) return;
-    const left = this.breath(), wide = 240, x = (this.out.width - wide) / 2, y = this.out.height - 46;
+    const left = this.breath(), wide = 240, x = (WIDE - wide) / 2, y = this.out.height - 46;
     g.save();
     g.fillStyle = 'rgba(18, 23, 35, 0.94)';
     g.fillRect(x - 6, y - 6, wide + 12, 24);
@@ -362,38 +395,6 @@ export class DepthView {
     g.fillStyle = left > 0.35 ? '#4aa8ff' : left > 0.15 || Math.floor(now / 200) & 1 ? '#ffc857' : '#ff5d5d';
     g.fillRect(x, y, Math.round(wide * left), 12);
     g.restore();
-  }
-
-  /** Before the fifth badge a swimmer comes out on the side they went in, so no part of the story is swum past. */
-  private ashore(): boolean {
-    const map = this.savedMap(), way = this.hero()?.way, { u8, u16, u32 } = this, save = this.saved(), vars = (save + VARS) >> 1, { wram, rom } = this.hw as Hardware;
-    if (!map || !way) return false;
-    const home = u16[vars + SHORE_MAP] ?? 0, from = [u16[vars + SHORE_X] ?? 0, u16[vars + SHORE_Y] ?? 0] as const;
-    const refuse = (): boolean => { if (performance.now() - this.notice.at > NOTICE) this.tell('The current is too strong to climb out here yet. Swim back to your own shore.'); return false; };
-    if (home !== (((u8[save + 4] ?? 0) << 8) | (u8[save + 5] ?? 0))) {
-      const ahead = this.world.footing(this.memory(), map, map.heroX + STEPS[way][0], map.heroY + STEPS[way][1]);
-      return ahead.solid || ahead.water ? false : refuse();
-    }
-    const w = map.width - MAP_BORDER * 2 - 1, h = map.height - MAP_BORDER * 2, key = `${home}:${from}`, live = this.memory(), square = (x: number, y: number) => y * w + x;
-    if (this.shoreKey !== key) {
-      const host = (at: number) => { const p = u32[at >> 2] ?? 0; return p >= 0x08000000 && p < 0x0a000000 ? p - 0x08000000 + rom : 0; }, events = host(wram + MAP_HEADER + 4), blocked = new Set<number>();
-      if (events) {
-        const people = host(events + 4), triggers = host(events + 12);
-        for (let n = 0; people && n < (u8[events] ?? 0); n++) blocked.add(square(u16[(people + n * 24 + 4) >> 1] ?? 0, u16[(people + n * 24 + 6) >> 1] ?? 0));
-        for (let n = 0; triggers && n < (u8[events + 2] ?? 0); n++) if (host(triggers + n * 16 + 12)) blocked.add(square(u16[(triggers + n * 16) >> 1] ?? 0, u16[(triggers + n * 16 + 2) >> 1] ?? 0));
-      }
-      this.shoreKey = key;
-      this.home = shore(w, h, square(...from), (i) => { const f = this.world.footing(live, map, i % w, Math.floor(i / w)); return !f.solid && !f.water; }, blocked);
-    }
-    const lands = (d: Way) => {
-      const x = map.heroX + STEPS[d][0], y = map.heroY + STEPS[d][1], f = this.world.footing(live, map, x, y);
-      return f.solid || f.water ? null : x >= 0 && y >= 0 && x < w && y < h && this.home[square(x, y)] === 1;
-    };
-    // A turn takes effect before this is asked again, so facing open water every side has to be safe.
-    const sides = WAYS.flatMap((d) => { const safe = d ? lands(d) : null; return safe === null ? [] : [safe]; });
-    const facing = lands(way);
-    if (facing === false) return refuse();
-    return facing === true || (facing === null && sides.length > 0 && sides.every(Boolean));
   }
 
   /** Shows words over our own view. Emerald's plain picture has nowhere for them, so the page says them. */
@@ -407,7 +408,7 @@ export class DepthView {
     g.save();
     g.globalAlpha = Math.min(1, age / 160, (NOTICE - age) / 400);
     g.font = '600 24px system-ui, sans-serif';
-    const wide = Math.min(this.out.width - 40, g.measureText(this.notice.text).width + 48), x = (this.out.width - wide) / 2;
+    const wide = Math.min(this.out.width - 40, g.measureText(this.notice.text).width + 48), x = (WIDE - wide) / 2;
     g.fillStyle = 'rgba(18, 23, 35, 0.94)';
     g.fillRect(x, 24, wide, 52);
     g.fillStyle = '#4aa8ff';
@@ -475,13 +476,31 @@ export class DepthView {
     return drawn;
   }
 
+  private wipe(g: CanvasRenderingContext2D): void { g.clearRect(-room.left, 0, this.out.width, this.out.height); }
+
+  /** Fits the picture to the screen: always 640 dots high, and as wide as the screen is. */
+  fit(aspect: number): void {
+    const wide = Math.max(WIDE, Math.min(MOST_WIDE, Math.round((TALL * aspect) / 2) * 2));
+    if (this.out.width !== wide) this.out.width = wide;
+  }
+
+  /** A point of the picture, from 0 to 1 each way, in the dots its pages are laid out on. */
+  dot(x: number, y: number): [number, number] { return [x * this.out.width - room.left, y * TALL]; }
+
+  /** True while the game is showing words or a choice on the map. */
+  get talking(): boolean { return this.windows.open; }
+
   private paint(): boolean {
     this.solid = false;
+    taps.clear();
+    const canvas = this.out.getContext('2d');
+    if (canvas) lay(canvas, this.out.width - WIDE, PAGES.has(this.callback) && !this.start.open && !this.starter.open);
     if (!this.hw) return false;
     const page = this.start.open ? this.out.getContext('2d') : null;
     if (page) return this.drawStart(page);
     const first = this.starter.open ? this.out.getContext('2d') : null;
     if (first) { this.starter.draw(first, { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw }, performance.now()); return true; }
+    this.bare = false;
     if (!this.on) { if (this.callback === ON_MAP) this.weather(performance.now()); return false; }
     const io = this.hw.io >> 1, dispcnt = this.u16[io] ?? 0;
     const ctx = this.out.getContext('2d');
@@ -489,20 +508,23 @@ export class DepthView {
     const { callback } = this, empty = !(dispcnt & 0xf00) || (dispcnt & 0x80) !== 0;
     const playing = callback === ON_MAP || callback === BATTLE_STARTING, loading = SETTING_UP.has(callback) || (!playing && callback >= MAP_CODE && callback < MAP_CODE_END);
     if (loading || (empty && (playing || callback === IN_BATTLE || callback === DEX || callback === SHOP))) {
-      ctx.fillStyle = '#000';
-      ctx.fillRect(0, 0, this.out.width, this.out.height);
+      flood(ctx, '#000');
       return true;
     }
     if (empty || (dispcnt & 7) !== 0) return false;
+    this.battle.changing = EVOLVING.has(this.callback) ? this.evolving() : [];
+    if (this.battle.changing.length && this.solid3d) { const shown = this.drawBattle(ctx); this.battle.answers(); return shown; }
     if (this.callback === IN_BATTLE && this.solid3d) return this.drawDex(ctx) || this.drawBattle(ctx);
     if (this.callback === PARTY_MENU) return this.roster.draw(ctx, { u8: this.u8, wram: this.hw.wram, rom: this.hw.rom }, (bg, x, y) => this.pixel(bg, x, y), this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), performance.now());
     if (this.callback === BAG) return this.drawBag(ctx);
     if (this.callback === SUMMARY || this.callback === CARD) return this.drawPages(ctx, this.callback === CARD);
     if (this.callback === DEX) return this.drawDex(ctx);
     if (this.callback === SHOP) return this.drawShop(ctx);
+    if (this.callback === OPTIONS && this.black.ready) { this.options.draw(ctx, { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw }, this.black, this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw })); return true; }
+    if (this.callback === NAMING && this.black.ready) return this.naming.draw(ctx, { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw }, this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }));
     if (this.callback === MEETING_BIRCH && this.chooser.open) { this.chooser.draw(ctx, { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw }, this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), performance.now()); return true; }
     if (this.callback === MEETING_BIRCH) return this.battle.introduce(ctx, { u8: this.u8, u16: this.u16, ...this.hw }, this.colours(), (bg, x, y) => this.pixel(bg, x, y), performance.now());
-    if (this.callback !== ON_MAP && this.callback !== BATTLE_STARTING) return false;
+    if (this.callback !== ON_MAP && this.callback !== BATTLE_STARTING) return this.frame(ctx);
     const colours = this.colours();
     const scroll = () => [this.u16[io + 10] ?? 0, this.u16[io + 11] ?? 0] as const;
     let [sx, sy] = scroll();
@@ -519,7 +541,7 @@ export class DepthView {
     if (scroll().join() !== `${sx},${sy}`) { [sx, sy] = scroll(); ({ map, actors } = look()); }
     if (!starting) this.track(sx, sy);
     if (map && standing && this.modelled() && this.attempt((d) => d.walk({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, this.setting(), actors, light, this.unlit(), brightness, now))) {
-      ctx.clearRect(0, 0, this.out.width, this.out.height);
+      this.wipe(ctx);
       this.solid = true;
       this.drawOverlay(ctx, colours, dispcnt);
       this.drawBreath(ctx, now);
@@ -537,14 +559,15 @@ export class DepthView {
       this.drawNotice(ctx, now);
       return true;
     }
+    // Between two places there is nothing to show yet, and the old flat view must not flash up.
+    if (this.modelled() && this.solid3d) { flood(ctx, '#000'); return true; }
     const solid = map && u8[hw.wram + MAP_TYPE] !== UNDERGROUND ? this.findSolid(map) : [];
     this.drawStanding(colours, dispcnt, solid);
-    const left = this.out.width / 2 - (W / 2) * ZOOM, top = this.out.height / 2 - (H / 2) * ZOOM;
+    const left = WIDE / 2 - (W / 2) * ZOOM, top = this.out.height / 2 - (H / 2) * ZOOM;
     const place = (g: CanvasRenderingContext2D, image: HTMLCanvasElement, dx = 0, dy = 0) =>
       g.drawImage(image, left + dx * ZOOM, top + (dy - ABOVE) * ZOOM, W * ZOOM, GROUND_H * ZOOM);
     ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, this.out.width, this.out.height);
+    flood(ctx, '#000');
     place(ctx, this.ground);
     this.castShadows();
     ctx.globalAlpha = light.shadow;
@@ -575,6 +598,8 @@ export class DepthView {
         return false;
       }
       this.hw = live.hw;
+      cure(this.u16, live.hw.rom);
+      shake(this.u32, live.hw.iwram);
       this.shownAt = this.matchedAt = now;
     }
     const io = this.hw.io >> 1, dispcnt = this.u16[io] ?? 0;
@@ -658,15 +683,37 @@ export class DepthView {
 
   set besideFight(to: Battle['apart']) { this.battle.apart = to; }
 
+  /** A page we have not redrawn yet, set into our own stage. Its cursor is part of its picture, so it is played with the buttons. */
+  private frame(g: CanvasRenderingContext2D): boolean {
+    if (this.opening || !this.original || !this.black.ready) return false;
+    this.bare = true;
+    stage(g, '#2f8f5a', WIDE + 40, TALL, performance.now());
+    const { wide, tall } = FRAMED, x = (WIDE - wide) / 2, y = (TALL - tall) / 2;
+    g.fillStyle = 'rgba(9, 13, 24, 0.6)'; g.fillRect(x - 8, y - 8, wide + 16, tall + 16);
+    g.imageSmoothingEnabled = false;
+    g.drawImage(this.original, x, y, wide, tall);
+    return true;
+  }
+
+  /** The species before and after, kept by the game's own evolution task. */
+  private evolving(): number[] {
+    const { iwram } = this.hw as Hardware;
+    for (let n = 0, at = iwram + TASKS; n < 16; n++, at += TASK_SIZE) {
+      const step = this.u32[at >> 2] ?? 0;
+      if (this.u8[at + 4] === 1 && EVOLVING_STEPS.some(([from, to]) => step >= from && step < to)) return [this.u16[(at + 10) >> 1] ?? 0, this.u16[(at + 12) >> 1] ?? 0];
+    }
+    return [];
+  }
+
   /** The map stays loaded during a battle, so it can be drawn again behind the fighters. */
   private drawBattle(ctx: CanvasRenderingContext2D): boolean {
     const { u8, u16, u32 } = this, hw = this.hw as Hardware, type = u8[hw.wram + MAP_TYPE] ?? 0, outdoors = OUTDOORS.has(type);
     const terrain = outdoors ? 'field' : type === UNDERGROUND ? 'cave' : type === UNDERWATER ? 'deep' : 'room', map = this.savedMap();
     if (!map) return false;
-    const now = this.fought = performance.now(), light = this.sky.update(now, outdoors), { pan, zoom, shakeX, shakeY } = this.battle.camera(now), memory = { u8, u16, ...hw };
-    if (outdoors && this.modelled() && this.attempt((d) => d.fight({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, light, { pan, zoom, shake: shakeX }, this.battle.fade(memory), now))) {
+    const now = this.fought = performance.now(), light = this.sky.update(now, outdoors, u8[this.saved() + WEATHER] ?? 0), { pan, zoom, shakeX, shakeY } = this.battle.camera(now), memory = { u8, u16, ...hw };
+    if (this.modelled() && this.attempt((d) => d.fight({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, terrain, light, { pan, zoom, shake: shakeX }, this.battle.fade(memory), now))) {
       this.solid = true;
-      ctx.clearRect(0, 0, this.out.width, this.out.height);
+      this.wipe(ctx);
       ctx.save();
       ctx.translate(shakeX, shakeY);
       this.battle.draw(ctx, memory, this.colours(), (bg, x, y) => this.pixel(bg, x, y), light.tint, now);
@@ -685,7 +732,7 @@ export class DepthView {
     const fade = this.battle.fade(memory);
     if (fade < 0.97 || fade > 1.03) {
       ctx.fillStyle = fade < 1 ? `rgba(0, 0, 0, ${1 - fade})` : `rgba(255, 255, 255, ${Math.min(1, (fade - 1) * 2)})`;
-      ctx.fillRect(-20, -20, this.out.width + 40, this.out.height + 40);
+      ctx.fillRect(-20 - room.left, -20, this.out.width + 40, this.out.height + 40);
     }
     this.battle.draw(ctx, memory, this.colours(), (bg, x, y) => this.pixel(bg, x, y), light.tint, now);
     ctx.restore();
@@ -747,6 +794,8 @@ export class DepthView {
 
   private drawLight(g: CanvasRenderingContext2D, light: Light): void {
     const x = this.out.width / 2, y = this.out.height / 2, { width: w, height: h } = this.out;
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
     g.globalCompositeOperation = 'multiply';
     g.fillStyle = `rgb(${light.tint.map(Math.round).join(',')})`;
     g.fillRect(0, 0, w, h);
@@ -763,7 +812,7 @@ export class DepthView {
       g.fillStyle = lamp;
       g.fillRect(0, 0, w, h);
     }
-    g.globalCompositeOperation = 'source-over';
+    g.restore();
   }
 
   private pixel(bg: number, x: number, y: number): number {
@@ -805,6 +854,8 @@ export class DepthView {
     for (let n = 127; n >= 0; n--) {
       const at = (oam >> 1) + n * 4, a = this.u16[at] ?? 0, b = this.u16[at + 1] ?? 0, c = this.u16[at + 2] ?? 0;
       if ((a & 0x300) === 0x200 || a & 0x2000 || (a & 0xc00) === 0x800) continue;
+      // Mist is a wall of big see-through squares. The solid world has air of its own, and these would stand up in it.
+      if ((a & 0xcc00) === 0x400 && b >> 14 === 3) continue;
       const shape = SIZES[a >> 14]?.[b >> 14];
       if (!shape) continue;
       const [w, h] = shape, affine = a & 0x100;
@@ -907,8 +958,7 @@ export class DepthView {
     if (!this.hw || this.callback !== ON_MAP) return null;
     const { iwram, wram } = this.hw, base = (p: number) => (this.u32[(iwram + p) >> 2] ?? 0) - 0x02000000 + wram, save = base(SAVE_POINTER), owner = base(SETTINGS_POINTER), hero = this.hero();
     if (!hero || save < wram || save > wram + 0x3c000 || owner < wram || owner > wram + 0x3f000) return null;
-    const signed = (at: number) => ((this.u16[at >> 1] ?? 0) << 16) >> 16;
-    return { name: this.named(owner), art: this.look.art, slot: this.look.slot, map: [this.u8[save + 4] ?? 0, this.u8[save + 5] ?? 0], x: signed(save), y: signed(save + 2), way: hero.way, gait: hero.gait, mon: hero.gait === 'swim' ? this.rides()?.dex ?? 0 : 0 };
+    return { name: this.named(owner), art: this.look.art, slot: this.look.slot, map: [this.u8[save + 4] ?? 0, this.u8[save + 5] ?? 0], x: signed(this.u16[save >> 1]), y: signed(this.u16[(save + 2) >> 1]), way: hero.way, gait: hero.gait, mon: hero.gait === 'swim' ? this.rides()?.dex ?? 0 : 0 };
   }
 
   private named(at: number): string {
@@ -1151,6 +1201,14 @@ export class DepthView {
     }
   }
 
+  /** The last known position, in the squares of the area the hero is in now. A border is crossed mid-step, when the picture alone cannot say which square the hero left. */
+  private carried(key: string): typeof this.anchor {
+    const old = this.anchor, { u8, u16, u32 } = this, hw = this.hw as Hardware;
+    if (!old || old.map === key) return old;
+    const by = this.ahead.shift({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, Number(old.map.split(':')[0]));
+    return by && { x: old.x - by.x, y: old.y - by.z, dx: old.dx - by.x, dy: old.dy - by.z, map: key, from: '' };
+  }
+
   /** Reads the live map and works out where the hero's square sits in the picture, including mid-step. */
   private findMap(): MapView | null {
     const { io, iwram, wram } = this.hw as Hardware, { u16, u32, u8 } = this;
@@ -1159,19 +1217,22 @@ export class DepthView {
     const save = (u32[(iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000, map = (u32[(iwram + MAP_LAYOUT + 8) >> 2] ?? 0) - 0x02000000;
     const width = u32[(iwram + MAP_LAYOUT) >> 2] ?? 0, height = u32[(iwram + MAP_LAYOUT + 4) >> 2] ?? 0;
     if (save < 0 || save > 0x3fffc || save & 3 || map < 0 || map & 1 || width > 512 || height > 512 || map + width * height * 2 > 0x40000) return null;
-    const heroX = u16[(wram + save) >> 1] ?? 0, heroY = u16[(wram + save + 2) >> 1] ?? 0;
+    // For one picture at a border the game counts the hero as a square before the first.
+    const heroX = signed(u16[(wram + save) >> 1]), heroY = signed(u16[(wram + save + 2) >> 1]);
     const scrollX = u16[(io >> 1) + 10] ?? 0, scrollY = u16[(io >> 1) + 11] ?? 0, key = `${u32[(wram + MAP_HEADER) >> 2]}:${width}x${height}`;
     // The game shakes its scroll values to ripple the screen as a battle starts, so hold the map where it was.
     if (this.callback === BATTLE_STARTING && this.still?.key === key && this.still.view.heroX === heroX && this.still.view.heroY === heroY) return this.still.view;
     const column = (scrollX + HERO_X) / 16, line = (scrollY + HERO_Y) / 16;
     // A step always starts by moving the hero's square, so a small offset tells us which way the picture is heading.
     const target = (v: number) => (v % 1 < 0.5 ? Math.ceil(v) : Math.floor(v));
-    const resting = Number.isInteger(column) && Number.isInteger(line), old = this.anchor;
+    const resting = Number.isInteger(column) && Number.isInteger(line), old = this.carried(key);
     const kept = old && old.map === key && Math.abs(heroX - old.x) <= 2 && Math.abs(heroY - old.y) <= 2;
     // The hero's square changes a moment before the picture starts to scroll. Measuring in that gap would shift the whole map by a square.
     const agrees = old && (heroX - column - old.dx) % 16 === 0 && (heroY - line - old.dy) % 16 === 0;
     this.unsettled = resting && kept && !agrees ? this.unsettled + 1 : 0;
-    const a = kept && (!resting || this.unsettled < SETTLE_FRAMES) ? { ...old, x: heroX, y: heroY } : { x: heroX, y: heroY, dx: heroX - target(column), dy: heroY - target(line), map: key };
+    // Coming through a door, the game places the picture a moment after the hero. With no step taken, the picture is right and the old measure is not.
+    const here = `${heroX},${heroY}`, misread = resting && !agrees && old?.from === here;
+    const a = kept && !misread && (!resting || this.unsettled < SETTLE_FRAMES) ? { ...old, x: heroX, y: heroY, from: resting && agrees ? here : old.from } : { x: heroX, y: heroY, dx: heroX - target(column), dy: heroY - target(line), map: key, from: here };
     this.anchor = a;
     // Mid-step the game has already moved the hero's square, so measure how far the picture still lags behind it.
     const lag = (hero: number, shown: number) => ((((hero - shown) % 16) + 24) % 16) - 8;
@@ -1221,7 +1282,8 @@ export class DepthView {
   }
 
   private drawOverlay(ctx: CanvasRenderingContext2D, colours: Uint32Array, dispcnt: number): void {
+    this.windows.open = false;
     if (!(dispcnt & 0x100)) return;
-    this.windows.drawOnMap(ctx, (bg, x, y) => this.pixel(bg, x, y), colours);
+    this.windows.drawOnMap(ctx, (bg, x, y) => this.pixel(bg, x, y), colours, this.resting);
   }
 }

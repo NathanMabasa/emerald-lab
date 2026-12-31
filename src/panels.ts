@@ -1,4 +1,6 @@
 /** Dark battle panels. The game's own words, bars and cursor are kept; only the boxes behind them are redrawn. */
+import { room } from './windows';
+
 const W = 240, H = 160, SCALE = 4, TEXT_TOP = 112;
 const WHITE = 0xfffaf6f2, CURSOR = 0xffffc45a, TRACK = 0xff3d3029;
 // The experience bar is the last three rows of our own, taller health box.
@@ -92,7 +94,7 @@ export class Panels {
     g.scale(SCALE, SCALE);
     for (const [key, b] of this.boxes) this.box(g, b, key.startsWith('ours'));
     if (this.strip) this.message(g, this.strip, now);
-    if (fade < 0.97 && this.strip) { g.fillStyle = `rgba(0, 0, 0, ${1 - fade})`; g.fillRect(0, this.strip.top, W, this.strip.bottom - this.strip.top); }
+    if (fade < 0.97 && this.strip) { g.fillStyle = `rgba(0, 0, 0, ${1 - fade})`; g.fillRect(-room.left / SCALE, this.strip.top, W + (room.left + room.right) / SCALE, this.strip.bottom - this.strip.top); }
     g.restore();
   }
 
@@ -127,7 +129,7 @@ export class Panels {
     fill.addColorStop(0, '#242b3b');
     fill.addColorStop(1, '#0e121b');
     g.fillStyle = fill;
-    g.fillRect(0, top, W, bottom - top);
+    g.fillRect(-room.left / SCALE, top, W + (room.left + room.right) / SCALE, bottom - top);
     if (top <= TEXT_TOP + 1) {
       const line = g.createLinearGradient(0, 0, W, 0);
       line.addColorStop(0, OURS);

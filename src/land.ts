@@ -77,14 +77,16 @@ function thicken(shell: Shell, px: Uint32Array, wide: number, tall: number, x: n
 }
 
 /** Puts many copies of a few shapes on the ground, cut into blocks so only the ones in view are drawn. */
-export function plant(to: Group, list: Planting[], shapes: Map<string, Shape[]>, leaf: Texture, wood: Color): void {
+export function* plant(to: Group, list: Planting[], shapes: Map<string, Shape[]>, leaf: Texture, wood: Color): Generator<undefined, void, undefined> {
   const sets = new Map<string, Planting[]>(), spot = new Object3D(), at = new Matrix4(), up = new Vector3(0, 1, 0);
   for (const p of list) { const key = `${p.shape}:${Math.floor(p.x / CHUNK)}:${Math.floor(p.z / CHUNK)}`; sets.set(key, [...(sets.get(key) ?? []), p]); }
   const looks = {
     leaf: surface({ map: leaf, alphaTest: 0.45, side: DoubleSide, sway: 'leaf', thins: true, leafy: true, vertexColors: true }),
     wood: surface({ color: wood, thins: true }),
   };
+  let done = 0;
   for (const [key, group] of sets) {
+    if (++done % 6 === 0) yield;
     for (const { kind, geometry, picture } of shapes.get(key.split(':')[0] ?? '') ?? []) {
       const look = kind === 'card' ? surface({ map: picture ?? null, alphaTest: 0.5, side: DoubleSide, sway: 'grass', leafy: true, lawn: true }) : kind === 'leaf' ? looks.leaf : looks.wood, mesh = new InstancedMesh(geometry, look, group.length);
       group.forEach((p, i) => {
@@ -136,14 +138,20 @@ export class Land {
   private readonly windows = surface({ side: DoubleSide, vertexColors: true, alphaTest: 0.5 });
   private readonly made: { dispose(): void }[] = [];
 
-  constructor(readonly plan: Blueprint, nature: Nature) {
-    this.banks = plan.ledges;
-    const colour = tones(plan.tree), shapes = dress(nature, colour, plan);
-    this.lay();
-    this.build();
+  constructor(readonly plan: Blueprint) { this.banks = plan.ledges; }
+
+  /** Builds everything, a little at a time. */
+  *grow(nature: Nature): Generator<undefined, Land, undefined> {
+    const colour = tones(this.plan.tree), shapes = dress(nature, colour, this.plan);
+    yield;
+    this.sample = this.shrink();
+    yield* this.lay();
+    yield* this.build();
     this.stand();
-    plant(this.group, this.scenery(), shapes, nature.leaf, colour.wood);
+    yield;
+    yield* plant(this.group, this.scenery(), shapes, nature.leaf, colour.wood);
     for (const [name, parts] of shapes) for (const [i, part] of parts.entries()) if (part.geometry !== nature.models.get(name)?.[i]?.geometry) this.made.push(part.geometry, ...(part.picture ? [part.picture] : []));
+    return this;
   }
 
   /** Ground just above a ledge is a bank. It eases back down behind and to the sides, so every path still joins up. */
@@ -158,14 +166,32 @@ export class Land {
     return high;
   }
 
+  /** The colour of the ground here, a little lighter than it lies. */
+  tint(x: number, z: number): Color | null {
+    const { left, top, wide, tall } = this.plan, c = Math.floor(x - left), r = Math.floor(z - top), i = (r * wide + c) * 4, px = this.sample;
+    return px && c >= 0 && r >= 0 && c < wide && r < tall ? paint((px[i] ?? 0) * 0.85 + 78, (px[i + 1] ?? 0) * 0.85 + 78, (px[i + 2] ?? 0) * 0.85 + 78) : null;
+  }
+
+  tufted(x: number, z: number): boolean { return this.plan.plants.some((p) => p.kind === 'tuft' && Math.abs(p.x - x) < 0.6 && Math.abs(p.z - z) < 0.6); }
+
   /** True when a tree nearer the camera stands over this spot. */
   hides(x: number, z: number): boolean {
     return this.plan.plants.some((p) => p.kind === 'tree' && Math.abs(p.x - x) < 1.25 && p.z > z + 0.3 && p.z < z + 3.2);
   }
 
+  get pictures(): Texture[] { return this.made.filter((m): m is Texture => m instanceof CanvasTexture); }
+
   set lit(lamp: number) { this.windows.emissiveIntensity = lamp * 2.6; }
 
-  private lay(): void {
+  private sample: Uint8ClampedArray | null = null;
+  /** One dot for every square of ground. */
+  private shrink(): Uint8ClampedArray | null {
+    const { wide, tall, ground } = this.plan, g = Object.assign(document.createElement('canvas'), { width: wide, height: tall }).getContext('2d', { willReadFrequently: true });
+    g?.drawImage(ground, 0, 0, wide, tall);
+    return g?.getImageData(0, 0, wide, tall).data ?? null;
+  }
+
+  private *lay(): Generator<undefined, void, undefined> {
     const { left, top, wide, tall, ground } = this.plan, across = wide * FINE, down = tall * FINE, count = (across + 1) * (down + 1), position = new Float32Array(count * 3), uv = new Float32Array(count * 2), index = new Uint32Array(across * down * 6);
     for (let r = 0, i = 0; r <= down; r++) for (let c = 0; c <= across; c++, i++) {
       const x = left + c / FINE, z = top + r / FINE;
@@ -173,6 +199,7 @@ export class Land {
       uv.set([c / across, 1 - r / down], i * 2);
       if (c === across || r === down) continue;
       index.set([i, i + across + 1, i + 1, i + 1, i + across + 1, i + across + 2], (r * across + c) * 6);
+      if (c === across - 1 && r % 24 === 0) yield;
     }
     const g = new BufferGeometry(), map = texture(ground, false);
     g.setAttribute('position', new BufferAttribute(position, 3));
@@ -210,9 +237,10 @@ export class Land {
     return { px: cut, wide: across, tall: high, at: first, down: down + high };
   }
 
-  private build(): void {
+  private *build(): Generator<undefined, void, undefined> {
     const { left, top, wide, tall, upright, houses } = this.plan, map = texture(upright, true), glow = texture(this.panes(), true), u = (x: number) => (x - left) / wide, v = (row: number) => 1 - (row - top) / tall;
     for (const house of houses) {
+      yield;
       const first = house[0], last = house[house.length - 1], shell = new Shell();
       if (!first || !last) continue;
       const middle = (first.x + last.x + 1) / 2, start = Math.min(...house.map((c) => c.top)), front = Math.max(...house.map((c) => c.front)), eaves = Math.min(...house.map((c) => c.eaves)), deep = Math.max(1.5, front - start - 0.4), rows = Math.max(1, eaves - start), pen = upright.getContext('2d', { willReadFrequently: true }), upper = pen && this.storey(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16)), crest = start + (upper ? upper.shoulder / 16 : 0), rise = upper ? 1.15 : Math.min(2, rows * (house.length > 6 ? 0.42 : 0.56));

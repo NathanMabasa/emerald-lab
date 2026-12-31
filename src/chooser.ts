@@ -57,7 +57,6 @@ export class Chooser {
 
   /** A finger or click at a point of the picture, both from 0 to 1. */
   touch(x: number, y: number): void {
-    if (x < 0 || x > 1 || y < 0 || y > 1) return;
     if (this.part === 'looking') {
       const n = Math.max(0, Math.min(this.people.length - 1, Math.floor(x * this.people.length)));
       if (n === this.at) this.press('A'); else this.at = n;
@@ -110,14 +109,13 @@ export class Chooser {
   }
 
   private names(g: G, m: Paper): void {
-    this.people.forEach(({ art, slot }, n) => {
+    this.people.forEach(({ slot }, n) => {
       const here = n === this.at, w = Math.min(212, WIDE / this.people.length - 24), x = this.column(n) - w / 2, y = 474 - (here ? 6 : 0), under = here ? ON_LIGHT : undefined;
       g.fillStyle = here ? INK : PANEL;
       slab(g, x, y, w, 86);
       g.fillStyle = here ? ACCENT : '#3fb57a';
       edge(g, x, y, 8, 86);
-      this.pen.middle(g, m, slot === 'boy' ? 'BOY' : 'GIRL', this.column(n) + 8, y + 8, 2, here ? DARK_INK : INK, under);
-      this.pen.middle(g, m, art === 'game' ? 'Original' : 'New look', this.column(n) + 8, y + 44, 2, here ? DARK_INK : FAINT, under);
+      this.pen.middle(g, m, slot === 'boy' ? 'BOY' : 'GIRL', this.column(n) + 8, y + 24, 2, here ? DARK_INK : INK, under);
     });
     this.pen.middle(g, m, this.fingers ? 'Tap to look, tap again to choose' : 'Left and right to look, A to choose', WIDE / 2, 588, 2, FAINT);
   }

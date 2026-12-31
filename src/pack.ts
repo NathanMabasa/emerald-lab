@@ -1,6 +1,7 @@
 import { Font } from './font';
 import { ITEMS, ITEM_SIZE, LAST_ITEM, MOVES, MOVE_NAME, MOVE_NAMES, MOVE_SIZE, words } from './party';
-import { ACCENT, type BackgroundPixel, DARK_FAINT, DARK_INK, FAINT, INK, ON_LIGHT, PANEL, TALL, TYPE_COLOURS, TYPE_NAMES, WIDE, Windows, edge, slab, stage } from './windows';
+import { ACCENT, type BackgroundPixel, DARK_FAINT, DARK_INK, FAINT, INK, ON_LIGHT, PANEL, TYPE_COLOURS, TYPE_NAMES, Windows, edge, flood, room, slab, stage } from './windows';
+import { taps } from './taps';
 import { unpack } from './world';
 
 /** Draws the bag over the game's own, which keeps running underneath and still owns the cursor, the sorting and every choice. */
@@ -62,11 +63,11 @@ export class Pack {
     g.globalAlpha = arrive;
     g.translate((1 - arrive) * 60 * this.turn, 0);
     this.say(g, m, about.name, 470, 12, 2, INK);
-    for (let line = 0; line < ROWS && scroll + line < lines; line++) this.row(g, m, items[scroll + line], line, { chosen: line === cursor, moving: scroll + line === moving, colour: about.colour }, passed);
+    for (let line = 0; line < ROWS && scroll + line < lines; line++) this.row(g, m, items[scroll + line], line, cursor, scroll, { chosen: line === cursor, moving: scroll + line === moving, colour: about.colour }, passed);
     this.track(g, scroll, lines);
     g.restore();
-    this.windows.draw(g, pixel, 1, WINDOW_BANK);
-    if (fade < 0.97) { g.fillStyle = `rgba(0, 0, 0, ${1 - fade})`; g.fillRect(0, 0, WIDE, TALL); }
+    this.windows.draw(g, pixel, 1, WINDOW_BANK, true);
+    if (fade < 0.97) { flood(g, `rgba(0, 0, 0, ${1 - fade})`); }
     g.restore();
     return true;
   }
@@ -87,6 +88,7 @@ export class Pack {
       const x = 22 + n * 74, here = n === open;
       g.fillStyle = here ? INK : 'rgba(13, 18, 31, 0.4)';
       slab(g, x, 16, 64, 52);
+      taps.tab(`pocket ${n}`, n, open, x, 0, 74, 78);
       g.globalAlpha = here ? 1 : 0.55;
       g.imageSmoothingEnabled = false;
       g.drawImage(this.icon(m, badge), x + 10, 18, 48, 48);
@@ -128,11 +130,12 @@ export class Pack {
     }
   }
 
-  private row(g: G, m: BagMemory, item: Item | undefined, line: number, { chosen, moving, colour }: { chosen: boolean; moving: boolean; colour: string }, passed: number): void {
+  private row(g: G, m: BagMemory, item: Item | undefined, line: number, cursor: number, scroll: number, { chosen, moving, colour }: { chosen: boolean; moving: boolean; colour: string }, passed: number): void {
     const out = (this.slide[line] = (this.slide[line] ?? 0) + ((chosen ? 1 : 0) - (this.slide[line] ?? 0)) * Math.min(1, passed / 60));
-    const x = 470 - out * 16 - line * 5, y = LIST_TOP + line * STEP, right = 930, ink = chosen ? DARK_INK : INK, quiet = chosen ? DARK_FAINT : FAINT, under = chosen ? ON_LIGHT : undefined;
+    const x = 470 - out * 16 - line * 5, y = LIST_TOP + line * STEP, right = 930 + room.list, ink = chosen ? DARK_INK : INK, quiet = chosen ? DARK_FAINT : FAINT, under = chosen ? ON_LIGHT : undefined;
     g.fillStyle = chosen ? INK : PANEL;
     slab(g, x, y, right - x, ROW);
+    taps.line(`line ${line + scroll}`, line, cursor, x, y, right - x, ROW);
     g.fillStyle = moving ? '#ffb545' : chosen ? ACCENT : item?.move ? TYPE_COLOURS[m.u8[m.rom + MOVES + item.move * MOVE_SIZE + 2] ?? 0] ?? colour : colour;
     edge(g, x, y, 8, ROW);
     if (moving) { g.strokeStyle = '#ffb545'; g.lineWidth = 4; g.strokeRect(x + 12, y + 2, right - x - 14, ROW - 4); }
@@ -151,9 +154,9 @@ export class Pack {
     if (total <= ROWS) return;
     const tall = ROWS * STEP - 5;
     g.fillStyle = PANEL;
-    g.fillRect(940, LIST_TOP, 8, tall);
+    g.fillRect(940 + room.list, LIST_TOP, 8, tall);
     g.fillStyle = ACCENT;
-    g.fillRect(940, LIST_TOP + (tall * scroll) / total, 8, (tall * ROWS) / total);
+    g.fillRect(940 + room.list, LIST_TOP + (tall * scroll) / total, 8, (tall * ROWS) / total);
   }
 
   private say(g: G, m: BagMemory, text: string, x: number, y: number, size: number, colour: string, shadow?: string): number { return this.font.write(g, m.u8, m.rom, text, x, y, size, colour, shadow); }

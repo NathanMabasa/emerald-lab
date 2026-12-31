@@ -1,7 +1,7 @@
 import type { Black } from './black';
 import { Font } from './font';
 import { words } from './party';
-import { ACCENT, type BackgroundPixel, FAINT, INK, PANEL, TALL, WIDE, edge, slab, stage } from './windows';
+import { ACCENT, type BackgroundPixel, FAINT, INK, PANEL, TALL, edge, flood, room, slab, stage } from './windows';
 
 /** Draws the trainer card over the game's own, which keeps running underneath. */
 export interface CardMemory { u8: Uint8Array; u16: Uint16Array; u32: Uint32Array; wram: number; rom: number; save: number }
@@ -47,7 +47,7 @@ export class Card {
       this.shelf(g, m, save, pixel, fade > 0.97);
     }
     g.restore();
-    if (fade < 0.97) { g.fillStyle = `rgba(0, 0, 0, ${1 - fade})`; g.fillRect(0, 0, WIDE, TALL); }
+    if (fade < 0.97) { flood(g, `rgba(0, 0, 0, ${1 - fade})`); }
     g.restore();
     return true;
   }
@@ -65,7 +65,7 @@ export class Card {
 
   private shelf(g: G, m: CardMemory, save: number, pixel: BackgroundPixel, settled: boolean): void {
     g.fillStyle = PANEL;
-    slab(g, LEFT, 296, RIGHT - LEFT, 300);
+    slab(g, LEFT, 296, (RIGHT + room.list) - LEFT, 300);
     this.say(g, m, 'BADGES', LEFT + 52, 306, 2, FAINT);
     let earned = 0;
     for (let n = 0; n < BADGES; n++) {
@@ -79,7 +79,7 @@ export class Card {
       g.drawImage(badge, x + 8, y + 12, 64, 64);
     }
     const text = `${earned} of ${BADGES}`;
-    this.say(g, m, text, RIGHT - 18 - this.font.width(m.u8, m.rom, text) * 2, 306, 2, INK);
+    this.say(g, m, text, (RIGHT + room.list) - 18 - this.font.width(m.u8, m.rom, text) * 2, 306, 2, INK);
   }
 
   private badge(m: CardMemory, n: number, pixel: BackgroundPixel, settled: boolean): HTMLCanvasElement {
@@ -112,11 +112,11 @@ export class Card {
 
   private row(g: G, m: CardMemory, label: string, value: string, y: number): void {
     g.fillStyle = PANEL;
-    slab(g, LEFT, y, RIGHT - LEFT, 58);
+    slab(g, LEFT, y, (RIGHT + room.list) - LEFT, 58);
     g.fillStyle = ACCENT;
     edge(g, LEFT, y, 6, 58);
     this.say(g, m, label, LEFT + 28, y + 12, 2, FAINT);
-    this.say(g, m, value, RIGHT - 18 - this.font.width(m.u8, m.rom, value) * 2, y + 12, 2, INK);
+    this.say(g, m, value, (RIGHT + room.list) - 18 - this.font.width(m.u8, m.rom, value) * 2, y + 12, 2, INK);
   }
 
   private star(g: G, x: number, y: number, won: boolean): void {

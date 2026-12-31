@@ -27,7 +27,8 @@ export class Glade {
     const colour = tones(plan.tree), shapes = dress(nature, colour, plan);
     this.heavens();
     this.floor(plan);
-    plant(this.group, this.growth(), shapes, nature.leaf, colour.wood);
+    // Planting pauses between blocks for the outdoors. A battle needs it all at once.
+    Array.from(plant(this.group, this.growth(), shapes, nature.leaf, colour.wood));
     for (const [name, parts] of shapes) for (const [i, p] of parts.entries()) if (p.geometry !== nature.models.get(name)?.[i]?.geometry) this.made.push(p.geometry, ...(p.picture ? [p.picture] : []));
   }
 

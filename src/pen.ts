@@ -1,7 +1,7 @@
 import type { Figure } from './black';
 import { Font } from './font';
 import { words } from './party';
-import { ACCENT, DARK_INK, FAINT, INK, ON_LIGHT, PANEL, TALL, WIDE, edge, slab } from './windows';
+import { ACCENT, DARK_INK, FAINT, INK, ON_LIGHT, PANEL, edge, flood, slab } from './windows';
 
 type G = CanvasRenderingContext2D;
 export interface Paper { u8: Uint8Array; u16: Uint16Array; u32: Uint32Array; wram: number; iwram: number; rom: number }
@@ -54,8 +54,7 @@ export class Pen {
 
   dim(g: G, fade: number): void {
     if (fade >= 0.97) return;
-    g.fillStyle = `rgba(0, 0, 0, ${1 - Math.max(0, fade)})`;
-    g.fillRect(0, 0, WIDE, TALL);
+    flood(g, `rgba(0, 0, 0, ${1 - Math.max(0, fade)})`);
   }
 
   /** A Pokemon standing at a point, no bigger than the room it is given. A flat colour turns it into a silhouette. */

@@ -585,10 +585,17 @@ export class World {
 
   /** Sorts a whole outdoor map into ground, plants, houses and objects, using the cartridge's own artwork so a fading screen changes nothing. */
   blueprint(memory: Memory, map: MapView): Blueprint {
+    const work = this.draft(memory, map);
+    for (;;) { const step = work.next(); if (step.done) return step.value; }
+  }
+
+  /** The same in short steps, so it can be spread over many pictures. */
+  *draft(memory: Memory, map: MapView): Generator<undefined, Blueprint, undefined> {
     this.m = memory;
     const stored = this.fromCartridge();
     this.m = { ...memory, stored };
     this.colours = stored.colours;
+    yield;
     const plan = this.survey(map, false), { width: w, height: h } = map, left = -MARGIN, top = -MARGIN, wide = w + MARGIN * 2, tall = h + MARGIN * 2;
     plan.settled = true;
     const ground = canvas(wide * 16 * FINE, tall * 16 * FINE), upright = canvas(wide * 16, tall * 16), g = ground.getContext('2d'), u = upright.getContext('2d', { willReadFrequently: true }), art = artwork();
@@ -599,6 +606,7 @@ export class World {
       g?.drawImage(this.turf, x * 16 * FINE, y * 16 * FINE);
       g?.drawImage(art.ground, x * 16 * FINE, y * 16 * FINE, TW * FINE, TH * FINE);
       u?.drawImage(art.solid, x * 16, y * 16);
+      yield;
     }
     this.unlit = false;
     const id = (x: number, y: number) => this.cell(map, x, y) & 0x3ff, inside = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h, kind = (x: number, y: number): number => (inside(x, y) ? plan.kind[y * w + x] ?? 0 : plan.leafy(id(x, y)) ? 1 : 0);
@@ -627,6 +635,7 @@ export class World {
         return { x, top: Math.min(...rows), end, front, eaves: plan.eaves[(end - 1) * w + x] || front - WALL };
       }));
     }
+    yield;
     const lifted = (from: number) => {
       const image = new ImageData(16, 16), to = canvas(16, 16), px = new Uint32Array(image.data.buffer);
       const paints = this.numbers(from), open = [...paints.keys()].filter((i) => i < 16 || i % 16 === 0 || i % 16 === 15), outside = new Set<number>();
@@ -767,7 +776,10 @@ export class World {
   }
 
   /** Draws the place where a battle broke out, at eye level. */
-  stage(g: CanvasRenderingContext2D, memory: Memory, map: MapView, terrain: Terrain, air: Air, pan: number, zoom: number, now: number): void {
+  stage(g: CanvasRenderingContext2D, memory: Memory, map: MapView, terrain: Terrain, air: Air, pan: number, zoom: number, now: number): void { this.arena.paint(g, this.corner(memory, map, terrain), air, pan, zoom, now); }
+
+  /** The ground and walls around the hero, for a battle to be fought on. */
+  corner(memory: Memory, map: MapView, terrain: Terrain): Place {
     this.m = memory;
     const stored = this.fromCartridge(), key = `${stored.place}:${map.heroX}:${map.heroY}`;
     if (this.place?.key !== key) {
@@ -775,7 +787,7 @@ export class World {
       this.colours = stored.colours;
       this.place = this.sample(map, terrain, key);
     }
-    this.arena.paint(g, this.place, air, pan, zoom, now);
+    return this.place;
   }
 
   shine(g: CanvasRenderingContext2D, air: Air, now: number): void { this.arena.shine(g, air, now); }

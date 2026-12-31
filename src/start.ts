@@ -1,30 +1,35 @@
-import { Font } from './font';
+import { type Paper, Pen } from './pen';
+import { taps } from './taps';
+import { ACCENT, DARK_FAINT, DARK_INK, FAINT, INK, ON_LIGHT, PANEL, TALL, WIDE, edge, flood, slab, stage } from './windows';
 
-/** Emerald's own start menu with ONLINE added, and SETTINGS for everything but the story. The other rows are the game's picture of them, so names, times and fades stay its own. */
+/** The first menu: where the player left off on a card of its own, and everything else beside it. The game's menu keeps running underneath and still opens each story. */
 type G = CanvasRenderingContext2D;
 /** What the game's menu is doing: how many of its rows exist, which one is lit, and whether it is listening. */
 export interface Menu { kind: number; item: number; ready: boolean }
 export type Choice = number | 'online' | 'settings' | 'resume' | 'back';
-interface Row { choice: Choice; from: number; tall: number; text?: string }
-interface Source { u8: Uint8Array; rom: number; frame: number; pixel: (x: number, y: number) => number; colours: Uint32Array }
+interface Row { choice: Choice; name: string; note: string }
+interface Source { paper: Paper; pixel: (x: number, y: number) => number; colours: Uint32Array }
 
-const WIDE = 240, TALL = 160, FIRST = 64, ROW = 32, LEFT = 8, RIGHT = 232, SMALL = 8;
-const FRAMES = 0x50e87c, FRAME_SIZE = 0x120, FRAME_COLOURS = 0x50fefc, WHITE = 0xffffffff, DARKEN = 9 / 16;
+const CARD = { x: 28, w: 584, y: 190, h: 252 }, LIST = { x: 646, w: 290, h: 92, step: 108 };
+/** The words the game writes about its own save, and the paper they are on. */
+const SAID = { left: 16, top: 24, wide: 208, tall: 32 }, WHITE = 0xfa;
 
 export class StartMenu {
-  private readonly font = new Font();
-  private readonly paper = Object.assign(document.createElement('canvas'), { width: WIDE, height: TALL });
+  private readonly pen = new Pen();
+  private readonly words = Object.assign(document.createElement('canvas'), { width: SAID.wide, height: SAID.tall });
   private rows: Row[] = [];
+  private saved = false;
   private at = 0;
   choice: Choice | null = null;
   open = false;
 
-  /** resume is true when there is a place to go back to that the game's own save does not hold. Emerald's own OPTION stays in its START menu while playing, so one row here is enough. */
-  begin({ kind, item }: Menu, resume: boolean, settings: boolean): void {
-    const count = kind + 2, own: Row[] = Array.from({ length: count }, (_, n) => (kind ? { choice: n, from: n ? FIRST + (n - 1) * ROW : 0, tall: n ? ROW : FIRST } : { choice: n, from: n * ROW, tall: ROW }));
-    if (kind && resume && own[0]) own[0].choice = 'resume';
-    const options = own.pop();
-    this.rows = [...(!kind && resume ? [{ choice: 'resume' as const, from: 0, tall: ROW, text: 'CONTINUE' }] : []), ...own, { choice: 'online', from: 0, tall: ROW, text: 'ONLINE' }, ...(settings ? [{ choice: 'settings' as const, from: 0, tall: ROW, text: 'SETTINGS' }] : options ? [options] : [])];
+  /** resume is true when there is a place to go back to that the game's own save does not hold. */
+  begin({ kind, item }: Menu, resume: boolean): void {
+    this.saved = kind > 0;
+    this.rows = [
+      ...(kind || resume ? [{ choice: resume ? 'resume' as const : 0, name: 'CONTINUE', note: 'Back to where you left off' }] : []),
+      { choice: kind ? 1 : 0, name: 'NEW GAME', note: 'A new story' }, { choice: 'online', name: 'ONLINE', note: 'Play together' }, { choice: 'settings', name: 'SETTINGS', note: 'Your saves' },
+    ];
     const before = this.rows.findIndex((r) => r.choice === item);
     this.at = item && before > 0 ? before : 0;
     this.choice = null;
@@ -35,59 +40,59 @@ export class StartMenu {
 
   press(button: string): void {
     if (!this.open || this.choice !== null) return;
-    if (button === 'Up') this.at = Math.max(0, this.at - 1);
-    if (button === 'Down') this.at = Math.min(this.rows.length - 1, this.at + 1);
+    if (button === 'Up' || button === 'Left') this.at = Math.max(0, this.at - 1);
+    if (button === 'Down' || button === 'Right') this.at = Math.min(this.rows.length - 1, this.at + 1);
     if (button === 'A' || button === 'Start') this.choice = this.rows[this.at]?.choice ?? null;
     if (button === 'B') this.choice = 'back';
   }
 
-  /** A finger or click at a point of the picture, both from 0 to 1. */
+  /** A finger or click, in the dots this page is laid out on. */
   touch(x: number, y: number): void {
-    if (this.choice !== null || x < LEFT / WIDE || x > RIGHT / WIDE || y < 0 || y > 1) return;
-    let top = -this.scroll();
-    const n = this.rows.findIndex((r) => { const here = y * TALL >= top && y * TALL < top + r.tall; top += r.tall; return here; });
-    if (n < 0) return;
-    this.at = n;
+    const n = this.choice === null ? taps.at(x + taps.from, y)?.key : undefined;
+    if (n === undefined) return;
+    this.at = Number(n);
     this.press('A');
   }
 
-  private scroll(): number { const end = this.rows.slice(0, this.at + 1).reduce((sum, r) => sum + r.tall, 0); return Math.max(0, end - TALL); }
-
-  draw(out: G, source: Source): void {
-    const g = this.paper.getContext('2d');
-    if (!g) return;
-    const { colours, pixel } = source, image = new ImageData(WIDE, TALL), px = new Uint32Array(image.data.buffer), backdrop = colours[0] ?? 0;
-    const shaded = (c: number, lit: boolean) => (lit ? c : 0xff000000 | (Math.round(((c >> 16) & 255) * DARKEN) << 16) | (Math.round(((c >> 8) & 255) * DARKEN) << 8) | Math.round((c & 255) * DARKEN)) >>> 0;
-    px.fill(backdrop);
-    const words: { row: Row; y: number; lit: boolean }[] = [];
-    // The game fades its colours itself. White is on every row, so it says how far along the fade is.
-    const white = colours[0xfa] ?? WHITE, fade = [white & 255, (white >> 8) & 255, (white >> 16) & 255].map((v) => v / 255);
-    let top = -this.scroll();
-    this.rows.forEach((row, n) => {
-      const lit = n === this.at, sample = row.text ? this.window(source, fade) : (x: number, y: number) => { const c = pixel(x, row.from + y); return c ? colours[c] ?? 0 : 0; };
-      for (let y = Math.max(0, -top); y < row.tall && top + y < TALL; y++) for (let x = LEFT; x < RIGHT; x++) { const c = sample(x, y); if (c) px[(top + y) * WIDE + x] = shaded(c, lit); }
-      if (row.text) words.push({ row, y: top, lit });
-      top += row.tall;
-    });
-    g.putImageData(image, 0, 0);
-    for (const { row, y, lit } of words) {
-      const tint = (v: number) => `rgb(${fade.map((f) => Math.round(v * f * (lit ? 1 : DARKEN))).join(' ')})`;
-      this.font.write(g, source.u8, source.rom, row.text ?? '', LEFT * 2, y + SMALL + 1, 1, tint(99), tint(214));
+  draw(g: G, { paper, pixel, colours }: Source, now: number): void {
+    const { pen, rows } = this, card = rows[0]?.name === 'CONTINUE', list = card ? rows.slice(1) : rows, top = TALL / 2 - (list.length * LIST.step - LIST.step + LIST.h) / 2, x = card ? LIST.x : WIDE / 2 - LIST.w / 2;
+    g.save();
+    stage(g, '#1f9a63', WIDE + 40, TALL, now);
+    if (card) {
+      const here = this.at === 0;
+      g.fillStyle = here ? INK : PANEL;
+      slab(g, CARD.x, CARD.y, CARD.w, CARD.h);
+      g.fillStyle = here ? '#ffc43d' : '#3fb57a';
+      edge(g, CARD.x, CARD.y, 12, CARD.h);
+      pen.say(g, paper, 'CONTINUE', CARD.x + 62, CARD.y + 16, 3, here ? DARK_INK : INK, here ? ON_LIGHT : undefined);
+      if (this.saved) this.story(g, pixel, colours, here); else pen.say(g, paper, rows[0]?.note ?? '', CARD.x + 52, CARD.y + 120, 2, here ? DARK_FAINT : FAINT, here ? ON_LIGHT : undefined);
+      taps.add('0', CARD.x, CARD.y, CARD.w, CARD.h, 'A');
     }
-    out.imageSmoothingEnabled = false;
-    out.drawImage(this.paper, 0, 0, out.canvas.width, out.canvas.height);
+    list.forEach((row, k) => {
+      const n = card ? k + 1 : k, here = n === this.at, y = top + k * LIST.step, under = here ? ON_LIGHT : undefined;
+      g.fillStyle = here ? INK : PANEL;
+      slab(g, x, y, LIST.w, LIST.h);
+      g.fillStyle = here ? ACCENT : '#3fb57a';
+      edge(g, x, y, 8, LIST.h);
+      pen.say(g, paper, row.name, x + 38, y + 10, 2, here ? DARK_INK : INK, under);
+      pen.say(g, paper, row.note, x + 32, y + 46, 2, here ? DARK_FAINT : FAINT, under);
+      taps.add(String(n), x, y, LIST.w, LIST.h, 'A');
+    });
+    // The game fades its colours itself. White says how far along the fade is.
+    const lit = ((colours[WHITE] ?? 0xffffffff) & 255) / 255;
+    if (lit < 0.97) flood(g, `rgba(0, 0, 0, ${1 - lit})`);
+    g.restore();
   }
 
-  /** The frame the player picked in Options, one row tall. */
-  private window({ u8, rom, frame }: Source, fade: number[]): (x: number, y: number) => number {
-    const tiles = rom + FRAMES + frame * FRAME_SIZE, paint = rom + FRAME_COLOURS + frame * 32, side = (v: number, size: number) => (v < SMALL ? 0 : v >= size - SMALL ? 2 : 1);
-    return (x, y) => {
-      const u = x - LEFT, across = side(u, RIGHT - LEFT), down = side(y, ROW), tint = (n: number, v: number) => Math.round(v * (fade[n] ?? 1));
-      if (across === 1 && down === 1) return (0xff000000 | (tint(2, 255) << 16) | (tint(1, 255) << 8) | tint(0, 255)) >>> 0;
-      const pair = u8[tiles + (down * 3 + across) * 32 + (y & 7) * 4 + ((u & 7) >> 1)] ?? 0, v = u & 1 ? pair >> 4 : pair & 15;
-      if (!v) return 0;
-      const c = (u8[paint + v * 2] ?? 0) | ((u8[paint + v * 2 + 1] ?? 0) << 8);
-      return (0xff000000 | (tint(2, ((c >> 10) & 31) * 8.226) << 16) | (tint(1, ((c >> 5) & 31) * 8.226) << 8) | tint(0, (c & 31) * 8.226)) >>> 0;
-    };
+  /** The name, time, badges and Pokedex the game shows for its save, lifted off its own paper. */
+  private story(g: G, pixel: Source['pixel'], colours: Uint32Array, here: boolean): void {
+    const image = new ImageData(SAID.wide, SAID.tall), px = new Uint32Array(image.data.buffer);
+    for (let i = 0; i < px.length; i++) {
+      const c = pixel(SAID.left + (i % SAID.wide), SAID.top + Math.floor(i / SAID.wide));
+      if (c >> 4 === WHITE >> 4 && c !== WHITE) px[i] = here ? colours[c] ?? 0 : ((colours[c] ?? 0) & 255) > 150 ? 0xff3a2c20 : 0xfffaf6f2;
+    }
+    this.words.getContext('2d')?.putImageData(image, 0, 0);
+    g.imageSmoothingEnabled = false;
+    g.drawImage(this.words, CARD.x + 34, CARD.y + 98, SAID.wide * 2.5, SAID.tall * 4);
   }
 }

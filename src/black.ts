@@ -11,6 +11,9 @@ export interface Swimmer { px: Uint32Array; wide: number; tall: number }
 export type Way = 'up' | 'down' | 'left' | 'right';
 const WAYS: Way[] = ['up', 'down', 'left', 'right'];
 const CARRIES = 24, RUN = 12, BIKE = 24, SWIM = 40;
+/** The menu's own pictures, in the order they are packed. */
+const SIGNS = ['dex', 'ball', 'bag', 'purse', 'card', 'save', 'options', 'gadget', 'back', 'close', 'sun', 'rain', 'sand', 'snow', 'fog'] as const, SIGN = { wide: 48, tall: 32 }, BUTTON = { wide: 123, tall: 43 }, PAPER = 16;
+export type Sign = typeof SIGNS[number] | 'button' | 'paper';
 export type Gait = 'walk' | 'run' | 'bike' | 'swim';
 
 export class Black {
@@ -36,7 +39,7 @@ export class Black {
       let at = SPECIES * MON + HERO * 2;
       this.starts.length = 0;
       for (let n = 0; n < SPECIES; n++) { this.starts.push(at); at += 1 + PALETTE * 2 + 3 * (data[at] ?? 0) ** 2; }
-      if (data.length === at) this.data = data;
+      if (data.length === at + SIGNS.length * SIGN.wide * SIGN.tall * 4 + BUTTON.wide * BUTTON.tall * 4 + PAPER * PAPER * 4) this.data = data;
     } catch (e) { console.error('New artwork did not load', e); }
   }
 
@@ -84,6 +87,16 @@ export class Black {
   walker(slot: Slot, gait: Gait, way: Way, step: number): ImageData | null {
     const facing = WAYS.indexOf(way);
     return this.image(slot, (gait === 'swim' ? SWIM + facing : (gait === 'run' ? RUN : gait === 'bike' ? BIKE : 0) + facing * 3 + step) * FRAME, 32);
+  }
+
+  sign(name: Sign): HTMLCanvasElement {
+    const c = document.createElement('canvas'), { data } = this, size = name === 'button' ? BUTTON : name === 'paper' ? { wide: PAPER, tall: PAPER } : SIGN;
+    c.width = size.wide; c.height = size.tall;
+    if (!data) return c;
+    const end = data.length, each = SIGN.wide * SIGN.tall * 4, paper = end - PAPER * PAPER * 4, button = paper - BUTTON.wide * BUTTON.tall * 4;
+    const at = name === 'paper' ? paper : name === 'button' ? button : button - (SIGNS.length - SIGNS.indexOf(name)) * each;
+    c.getContext('2d')?.putImageData(new ImageData(new Uint8ClampedArray(data.slice(at, at + size.wide * size.tall * 4)), size.wide, size.tall), 0, 0);
+    return c;
   }
 
   pose(slot: Slot): ImageData | null { return this.image(slot, FRAMES * FRAME, 80); }

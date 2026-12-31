@@ -1,7 +1,8 @@
 import type { Pack } from './pack';
 import { ITEMS, ITEM_SIZE, MOVE_NAME, MOVE_NAMES, words } from './party';
 import { type Paper, Pen } from './pen';
-import { ACCENT, type BackgroundPixel, DARK_FAINT, DARK_INK, FAINT, H, INK, ON_LIGHT, PANEL, TALL, W, WIDE, Windows, edge, slab, stage } from './windows';
+import { taps } from './taps';
+import { ACCENT, type BackgroundPixel, DARK_FAINT, DARK_INK, FAINT, H, INK, ON_LIGHT, PANEL, TALL, W, WIDE, Windows, edge, room, slab, stage } from './windows';
 
 /** Draws a shop's shelves over the game's own, which keeps running underneath and still takes the money. */
 export interface ShopMemory extends Paper { save: number; settings: number; oam: number; vram: number }
@@ -59,34 +60,35 @@ export class Shop {
     this.shelves(g, m, pack, ware, count, chosen, decorations);
     const across = W / 8, solid = new Uint8Array(across * (H / 8)).fill(1);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const c = pixel(0, x, y); if (c >> 4 !== FRONT || !(c & 15)) solid[(y >> 3) * across + (x >> 3)] = 0; }
-    this.windows.draw(g, (bg, x, y) => (solid[(y >> 3) * across + (x >> 3)] && (y >= SAID_FROM ? talking : x >= ASKED_FROM) ? pixel(bg, x, y) : 0), 0, FRONT);
+    this.windows.draw(g, (bg, x, y) => (solid[(y >> 3) * across + (x >> 3)] && (y >= SAID_FROM ? talking : x >= ASKED_FROM) ? pixel(bg, x, y) : 0), 0, FRONT, true);
     pen.dim(g, fade);
     g.restore();
     return true;
   }
 
   private shelves(g: G, m: ShopMemory, pack: Pack, ware: (n: number) => Ware | null, count: number, chosen: number, decorations: boolean): void {
-    const { pen } = this, total = count + 1, first = Math.max(0, Math.min(total - ROWS, this.scroll - (ROWS - 1) / 2));
+    const { pen } = this, end = RIGHT + room.list, total = count + 1, first = Math.max(0, Math.min(total - ROWS, this.scroll - (ROWS - 1) / 2));
     g.save();
-    g.beginPath(); g.rect(SPLIT, LIST_TOP - 6, WIDE - SPLIT, ROWS * STEP + 6); g.clip();
+    g.beginPath(); g.rect(SPLIT, LIST_TOP - 6, WIDE + room.list - SPLIT, ROWS * STEP + 6); g.clip();
     for (let n = Math.floor(first); n < Math.min(total, first + ROWS + 1); n++) {
       const item = ware(n), here = n === chosen, y = LIST_TOP + (n - first) * STEP, x = LEFT - (here ? 16 : 0) - (n - first) * 5, under = here ? ON_LIGHT : undefined;
       g.fillStyle = here ? INK : PANEL;
-      slab(g, x, y, RIGHT - x, ROW);
+      slab(g, x, y, end - x, ROW);
+      taps.line(`ware ${n}`, n, chosen, x, y, end - x, ROW);
       g.fillStyle = here ? ACCENT : '#3fb59b';
       edge(g, x, y, 8, ROW);
       g.imageSmoothingEnabled = false;
       if (!item || !decorations) g.drawImage(pack.icon(m, item?.id ?? LEAVE), x + 22, y + 6, 48, 48);
       pen.say(g, m, item?.name ?? 'LEAVE', x + (item && decorations ? 30 : 82), y + 14, 2, item ? here ? DARK_INK : INK : here ? DARK_FAINT : FAINT, under);
-      if (item) pen.right(g, m, `$${item.price.toLocaleString('en-US')}`, RIGHT - 18, y + 14, here ? DARK_INK : INK, under);
+      if (item) pen.right(g, m, `$${item.price.toLocaleString('en-US')}`, end - 18, y + 14, here ? DARK_INK : INK, under);
     }
     g.restore();
     if (total <= ROWS) return;
     const tall = ROWS * STEP - 8;
     g.fillStyle = PANEL;
-    g.fillRect(940, LIST_TOP, 8, tall);
+    g.fillRect(940 + room.list, LIST_TOP, 8, tall);
     g.fillStyle = ACCENT;
-    g.fillRect(940, LIST_TOP + (tall * first) / total, 8, (tall * ROWS) / total);
+    g.fillRect(940 + room.list, LIST_TOP + (tall * first) / total, 8, (tall * ROWS) / total);
   }
 
   private ware(m: ShopMemory, id: number, decoration: boolean): Ware {

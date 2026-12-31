@@ -7,7 +7,7 @@ const WAYS = new Set<TouchButton>(['Up', 'Down', 'Left', 'Right']);
 // The game reads its buttons once a frame, so a tap shorter than this could fall between two looks and be lost.
 const SHORTEST = 60;
 // How much further a thumb must lean the other way before the hero turns, so walking does not flicker near a diagonal.
-const LEAN = 1.3, STILL = 0.12;
+const LEAN = 1.3, STILL = 0.12, FAR = 0.36;
 
 export class TouchPad {
   readonly held = new Set<TouchButton>();
@@ -15,6 +15,8 @@ export class TouchPad {
   private readonly since = new Map<TouchButton, number>();
   private readonly root: HTMLElement;
   private readonly changed: () => void;
+  /** Whether the thumb is pushed out to the edge of the cross, which means run. */
+  far = false;
   private timer = 0;
 
   constructor(root: HTMLElement, changed: () => void) {
@@ -36,6 +38,7 @@ export class TouchPad {
   clear(): void {
     clearTimeout(this.timer);
     this.fingers.clear();
+    this.far = false;
     this.held.clear();
     this.show();
     this.changed();
@@ -50,6 +53,7 @@ export class TouchPad {
 
   private way(e: PointerEvent, now: TouchButton | null): TouchButton | null {
     const box = this.part('cross').getBoundingClientRect(), x = e.clientX - box.left - box.width / 2, y = e.clientY - box.top - box.height / 2;
+    this.far = Math.hypot(x, y) > box.width * FAR;
     if (Math.hypot(x, y) < box.width * STILL) return null;
     const flat = now === 'Left' || now === 'Right' ? LEAN : now ? 1 / LEAN : 1;
     return Math.abs(x) * flat > Math.abs(y) ? (x < 0 ? 'Left' : 'Right') : y < 0 ? 'Up' : 'Down';
@@ -68,6 +72,7 @@ export class TouchPad {
 
   private sync(): void {
     clearTimeout(this.timer);
+    if (![...this.fingers.values()].some((f) => f.zone === 'steer')) this.far = false;
     const now = performance.now(), wanted = new Set([...this.fingers.values()].flatMap(({ button }) => button ?? []));
     const steering = [...wanted].some((b) => WAYS.has(b));
     let wait = 0;

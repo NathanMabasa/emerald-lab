@@ -1,7 +1,8 @@
 import type { Black } from './black';
 import { Font } from './font';
 import { ITEMS, ITEM_SIZE, LAST_ITEM, MOVES, MOVE_NAME, MOVE_NAMES, MOVE_SIZE, words } from './party';
-import { ACCENT, type BackgroundPixel, DARK_FAINT, DARK_INK, FAINT, INK, ON_LIGHT, PANEL, TALL, TYPE_COLOURS, TYPE_NAMES, WIDE, edge, slab, stage } from './windows';
+import { taps } from './taps';
+import { ACCENT, type BackgroundPixel, DARK_FAINT, DARK_INK, FAINT, INK, ON_LIGHT, PANEL, TALL, TYPE_COLOURS, TYPE_NAMES, edge, flood, room, slab, stage } from './windows';
 
 /** Draws one Pokemon's four pages over the game's own, which keeps running underneath and still owns every choice. */
 export interface SummaryMemory { u8: Uint8Array; u16: Uint16Array; u32: Uint32Array; wram: number; iwram: number; rom: number }
@@ -46,7 +47,8 @@ export class Summary {
     g.save();
     stage(g, egg ? '#7d7a68' : TYPE_COLOURS[types[0] ?? 0] ?? INK, SPLIT, TALL, now);
     this.portrait(g, m, black, { facts, at, about, species, dex, shiny, egg, own, types }, now);
-    this.tabs(g, m, page);
+    const learning = u8[at + MODE] === LEARNING;
+    this.tabs(g, m, page, learning ? 2 : this.step(m) ? PAGES.length : 0);
     const arrive = 1 - (1 - Math.min(1, (now - this.turnedAt) / 200)) ** 3;
     g.save();
     g.globalAlpha = arrive;
@@ -55,7 +57,7 @@ export class Summary {
     else if (page === 1) this.skills(g, m, facts, about);
     else this.moves(g, m, at, page === 3);
     g.restore();
-    if (fade < 0.97) { g.fillStyle = `rgba(0, 0, 0, ${1 - fade})`; g.fillRect(0, 0, WIDE, TALL); }
+    if (fade < 0.97) { flood(g, `rgba(0, 0, 0, ${1 - fade})`); }
     g.restore();
     return true;
   }
@@ -96,14 +98,16 @@ export class Summary {
     this.say(g, m, item && item <= LAST_ITEM ? words(u8, rom + ITEMS + item * ITEM_SIZE, 14) : 'Nothing', 24, 562, 2, INK);
   }
 
-  private tabs(g: G, m: SummaryMemory, open: number): void {
+  /** While a move is being picked the game only turns to some of the pages, or to none. */
+  private tabs(g: G, m: SummaryMemory, open: number, first: number): void {
     PAGES.forEach((name, n) => {
-      const x = LEFT + n * 122, here = n === open;
+      const step = 122 + room.list / 4, x = LEFT + n * step, here = n === open;
+      if (n >= first) taps.tab(name, n, open, x, 0, step, 72);
       g.fillStyle = here ? INK : PANEL;
-      slab(g, x, 16, 116, 44);
+      slab(g, x, 16, step - 6, 44);
       g.fillStyle = here ? ACCENT : '#5a6883';
       edge(g, x, 16, 6, 44);
-      this.say(g, m, name, x + 62 - this.font.width(m.u8, m.rom, name), 22, 2, here ? DARK_INK : FAINT, here ? ON_LIGHT : undefined);
+      this.say(g, m, name, x + step / 2 + 1 - this.font.width(m.u8, m.rom, name), 22, 2, here ? DARK_INK : FAINT, here ? ON_LIGHT : undefined);
     });
   }
 
@@ -116,16 +120,16 @@ export class Summary {
       this.fact(g, m, 'NATURE', this.pointed(m, NATURES + (u8[facts + 0x33] ?? 0) * 4, 12), y + 116);
       const ability = u8[about + 22 + (u8[facts + 8] ?? 0)] ?? 0;
       g.fillStyle = PANEL;
-      slab(g, LEFT, y + 174, RIGHT - LEFT, 100);
+      slab(g, LEFT, y + 174, (RIGHT + room.list) - LEFT, 100);
       g.fillStyle = ACCENT;
       edge(g, LEFT, y + 174, 6, 100);
       this.say(g, m, 'ABILITY', LEFT + 32, y + 182, 2, FAINT);
-      this.right(g, m, words(u8, rom + ABILITY_NAMES + ability * ABILITY_NAME, ABILITY_NAME), RIGHT - 18, y + 182, INK);
+      this.right(g, m, words(u8, rom + ABILITY_NAMES + ability * ABILITY_NAME, ABILITY_NAME), (RIGHT + room.list) - 18, y + 182, INK);
       this.say(g, m, this.pointed(m, ABILITY_NOTES + ability * 4, 60), LEFT + 24, y + 226, 2, INK);
       y += 290;
     }
     g.fillStyle = PANEL;
-    slab(g, LEFT, y, RIGHT - LEFT, 176);
+    slab(g, LEFT, y, (RIGHT + room.list) - LEFT, 176);
     for (const [wanted, colour] of [[2, 'rgba(0, 0, 0, 0.35)'], [6, 'rgba(0, 0, 0, 0.35)'], [1, INK], [5, '#ffc27a']] as const) {
       g.fillStyle = colour;
       for (let dy = 0; dy < MEMO.tall; dy++) for (let dx = 0; dx < MEMO.wide; dx++) {
@@ -138,15 +142,15 @@ export class Summary {
   private skills(g: G, m: SummaryMemory, facts: number, about: number): void {
     const { u8, u16, u32, rom } = m, value = (at: number) => u16[(facts + at) >> 1] ?? 0, hp = value(0x20), most = value(0x22), part = most ? hp / most : 0, nature = u8[facts + 0x33] ?? 0;
     g.fillStyle = PANEL;
-    slab(g, LEFT, TOP, RIGHT - LEFT, 78);
+    slab(g, LEFT, TOP, (RIGHT + room.list) - LEFT, 78);
     this.say(g, m, 'HP', LEFT + 28, TOP + 8, 2, FAINT);
-    this.right(g, m, `${hp}/${most}`, RIGHT - 18, TOP + 8, INK);
+    this.right(g, m, `${hp}/${most}`, (RIGHT + room.list) - 18, TOP + 8, INK);
     this.bar(g, LEFT + 28, TOP + 50, 434, 12, part, part > 0.5 ? '#38b46a' : part > 0.2 ? '#e0a526' : '#dc4343');
     const numbers = STAT_AT.map(value), best = Math.max(...numbers, 1), up = Math.floor(nature / 5), down = nature % 5;
     STATS.forEach((name, n) => {
       const y = TOP + 92 + n * 58;
       g.fillStyle = PANEL;
-      slab(g, LEFT, y, RIGHT - LEFT, 50);
+      slab(g, LEFT, y, (RIGHT + room.list) - LEFT, 50);
       const end = this.say(g, m, name, LEFT + 28, y + 8, 2, INK);
       if (up !== down && (n === up || n === down)) {
         g.fillStyle = n === up ? '#ff8a6b' : '#7ab8ff';
@@ -155,16 +159,16 @@ export class Summary {
         g.fill();
       }
       this.bar(g, LEFT + 178, y + 20, 218, 12, (numbers[n] ?? 0) / best, STAT_COLOURS[n] ?? INK);
-      this.right(g, m, String(numbers[n] ?? 0), RIGHT - 18, y + 8, INK);
+      this.right(g, m, String(numbers[n] ?? 0), (RIGHT + room.list) - 18, y + 8, INK);
     });
     const level = u8[facts + 5] ?? 1, points = u32[(facts + 0x10) >> 2] ?? 0, need = (l: number) => u32[(rom + EXPERIENCE) / 4 + (u8[about + 19] ?? 0) * LEVELS + l] ?? 0;
     const from = need(level), to = need(Math.min(TOP_LEVEL, level + 1)), y = TOP + 390;
     g.fillStyle = PANEL;
-    slab(g, LEFT, y, RIGHT - LEFT, 112);
+    slab(g, LEFT, y, (RIGHT + room.list) - LEFT, 112);
     this.say(g, m, 'EXP. POINTS', LEFT + 28, y + 6, 2, FAINT);
-    this.right(g, m, String(points), RIGHT - 18, y + 6, INK);
+    this.right(g, m, String(points), (RIGHT + room.list) - 18, y + 6, INK);
     this.say(g, m, 'NEXT LEVEL', LEFT + 28, y + 42, 2, FAINT);
-    this.right(g, m, level >= TOP_LEVEL ? '-' : String(Math.max(0, to - points)), RIGHT - 18, y + 42, INK);
+    this.right(g, m, level >= TOP_LEVEL ? '-' : String(Math.max(0, to - points)), (RIGHT + room.list) - 18, y + 42, INK);
     this.bar(g, LEFT + 24, y + 86, 438, 10, to > from ? (points - from) / (to - from) : 1, ACCENT);
   }
 
@@ -174,17 +178,21 @@ export class Summary {
     const list = [0, 1, 2, 3].map((n) => this.move(m, u16[(facts + 0x14) / 2 + n] ?? 0, u8[facts + 0x1c + n] ?? 0, ((u8[facts + 0x34] ?? 0) >> (n * 2)) & 3));
     if (fresh) list.push(this.move(m, fresh, -1, 0));
     list.forEach((move, n) => this.moveRow(g, m, move, TOP + n * 64, contest, choosing && n === cursor, n === held, n === 4));
+    const wide = (RIGHT + room.list) - LEFT;
+    if (choosing) list.forEach((move, n) => { if (move) taps.line(`move ${n}`, n, cursor, LEFT, TOP + n * 64, wide, 62, learning); });
+    else taps.add('moves', LEFT, TOP, wide, 4 * 64, 'A');
     if (choosing && !fresh) {
+      taps.line('move 4', 4, cursor, 740, TOP + 4 * 64 - 2, (RIGHT + room.list) - 740, 50);
       const here = cursor === 4;
       g.fillStyle = here ? INK : PANEL;
-      slab(g, 756, TOP + 4 * 64, RIGHT - 756, 44);
-      this.right(g, m, 'CANCEL', RIGHT - 36, TOP + 4 * 64 + 6, here ? DARK_INK : FAINT, here ? ON_LIGHT : undefined);
+      slab(g, 756, TOP + 4 * 64, (RIGHT + room.list) - 756, 44);
+      this.right(g, m, 'CANCEL', (RIGHT + room.list) - 36, TOP + 4 * 64 + 6, here ? DARK_INK : FAINT, here ? ON_LIGHT : undefined);
     }
     const chosen = choosing ? list[cursor] : null, y = 430;
     g.fillStyle = PANEL;
-    slab(g, LEFT, y, RIGHT - LEFT, 176);
+    slab(g, LEFT, y, (RIGHT + room.list) - LEFT, 176);
     if (!chosen) {
-      if (!choosing) this.say(g, m, 'Press A to read about a move', LEFT + 28, y + 52, 2, FAINT);
+      if (!choosing) this.say(g, m, 'Tap a move to read about it', LEFT + 28, y + 52, 2, FAINT);
       if (!choosing) this.say(g, m, 'or to change their order.', LEFT + 28, y + 86, 2, FAINT);
       return;
     }
@@ -198,7 +206,7 @@ export class Summary {
     this.say(g, m, 'POWER', LEFT + 26, y + 12, 2, FAINT);
     this.say(g, m, chosen.power > 1 ? String(chosen.power) : '-', LEFT + 126, y + 12, 2, INK);
     this.say(g, m, 'ACCURACY', LEFT + 226, y + 12, 2, FAINT);
-    this.right(g, m, chosen.sure ? `${chosen.sure}%` : '-', RIGHT - 18, y + 12, INK);
+    this.right(g, m, chosen.sure ? `${chosen.sure}%` : '-', (RIGHT + room.list) - 18, y + 12, INK);
     this.lines(g, m, chosen.about, LEFT + 22, y + 58);
     if (learning && this.isHidden(m, chosen.id)) this.say(g, m, 'HM moves cannot be forgotten here.', LEFT + 18, y + 134, 2, '#ffb545');
   }
@@ -206,14 +214,14 @@ export class Summary {
   private moveRow(g: G, m: SummaryMemory, move: Known | null, y: number, contest: boolean, chosen: boolean, held: boolean, fresh: boolean): void {
     const look = move ? (m.u8[m.rom + CONTEST_MOVES + move.id * 8 + 1] ?? 0) & 7 : 0, colour = !move ? '#5a6883' : contest ? LOOK_COLOURS[look] ?? FAINT : TYPE_COLOURS[move.type] ?? FAINT, ink = chosen ? DARK_INK : INK, under = chosen ? ON_LIGHT : undefined;
     g.fillStyle = chosen ? INK : PANEL;
-    slab(g, LEFT, y, RIGHT - LEFT, 58);
+    slab(g, LEFT, y, (RIGHT + room.list) - LEFT, 58);
     g.fillStyle = held ? '#ffb545' : chosen ? ACCENT : colour;
     edge(g, LEFT, y, 8, 58);
-    if (held) { g.strokeStyle = '#ffb545'; g.lineWidth = 4; g.strokeRect(LEFT + 12, y + 2, RIGHT - LEFT - 14, 54); }
+    if (held) { g.strokeStyle = '#ffb545'; g.lineWidth = 4; g.strokeRect(LEFT + 12, y + 2, (RIGHT + room.list) - LEFT - 14, 54); }
     if (!move) { this.say(g, m, '-', LEFT + 140, y + 12, 2, FAINT); return; }
     this.chip(g, m, (contest ? LOOKS[look] : TYPE_NAMES[move.type]) ?? '', LEFT + 24, y + 16, colour);
     this.say(g, m, move.name, LEFT + 140, y + 12, 2, ink, under);
-    this.right(g, m, fresh ? 'NEW' : `${move.pp}/${move.most}`, RIGHT - 18, y + 12, fresh ? '#d99a20' : move.pp ? (chosen ? DARK_FAINT : FAINT) : '#ff8a80', under);
+    this.right(g, m, fresh ? 'NEW' : `${move.pp}/${move.most}`, (RIGHT + room.list) - 18, y + 12, fresh ? '#d99a20' : move.pp ? (chosen ? DARK_FAINT : FAINT) : '#ff8a80', under);
   }
 
   private move(m: SummaryMemory, id: number, pp: number, raised: number): Known | null {
@@ -255,11 +263,11 @@ export class Summary {
 
   private fact(g: G, m: SummaryMemory, label: string, value: string, y: number): void {
     g.fillStyle = PANEL;
-    slab(g, LEFT, y, RIGHT - LEFT, 50);
+    slab(g, LEFT, y, (RIGHT + room.list) - LEFT, 50);
     g.fillStyle = ACCENT;
     edge(g, LEFT, y, 6, 50);
     this.say(g, m, label, LEFT + 28, y + 8, 2, FAINT);
-    this.right(g, m, value, RIGHT - 18, y + 8, INK);
+    this.right(g, m, value, (RIGHT + room.list) - 18, y + 8, INK);
   }
 
   private bar(g: G, x: number, y: number, wide: number, tall: number, part: number, colour: string): void {

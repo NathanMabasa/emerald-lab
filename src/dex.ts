@@ -2,7 +2,8 @@ import type { Black } from './black';
 import type { Slot } from './hero';
 import { type Paper, Pen } from './pen';
 import { words } from './party';
-import { ACCENT, type BackgroundPixel, DARK_FAINT, DARK_INK, FAINT, INK, NIGHT, ON_LIGHT, PANEL, TALL, TYPE_COLOURS, TYPE_NAMES, W, WIDE, edge, slab, stage } from './windows';
+import { taps } from './taps';
+import { ACCENT, type BackgroundPixel, DARK_FAINT, DARK_INK, FAINT, INK, NIGHT, ON_LIGHT, PANEL, TALL, TYPE_COLOURS, TYPE_NAMES, W, WIDE, edge, flood, room, slab, stage } from './windows';
 
 /** Draws the Pokedex over the game's own, which keeps running underneath and still owns every choice. */
 export interface DexMemory extends Paper { oam: number; settings: number }
@@ -62,7 +63,8 @@ export class Dex {
       else if (page === INFO) this.info(g, m, black, entry, now);
       else if (page === CRY) this.cry(g, m, black, entry, pixel, now);
       else this.size(g, m, black, slot, entry, now);
-      SCREENS.forEach((name, n) => this.pen.tab(g, m, name, LEFT + n * 122, 16, 116, n === (u8[at + SCREEN] ?? 0)));
+      const open = u8[at + SCREEN] ?? 0, wide = 122 + room.list / 4;
+      SCREENS.forEach((name, n) => { this.pen.tab(g, m, name, LEFT + n * wide, 16, wide - 6, n === open); taps.add(name, LEFT + n * wide, 0, wide, 72, n === open ? 'A' : n < open ? 'Left' : 'Right'); });
     }
     this.pen.dim(g, fade);
     g.restore();
@@ -129,16 +131,17 @@ export class Dex {
     let x = 24;
     if (chosen.owned) for (const type of this.types(m, chosen.dex)) x += pen.chip(g, m, TYPE_NAMES[type] ?? '', x, 510, TYPE_COLOURS[type] ?? FAINT) + 6;
     for (const [label, value, left] of [['SEEN', SEEN, 24], ['CAUGHT', OWNED, 180]] as const) { const end = pen.say(g, m, label, left, 548, 2, FAINT); pen.say(g, m, String(u16[(at + value) >> 1] ?? 0), end + 12, 548, 2, INK); }
-    pen.say(g, m, found ? 'START  Menu' : 'START  Menu     SELECT  Search', 24, 592, 2, FAINT);
+    for (const [label, press, left] of [['MENU', 'Start', 24], ['SEARCH', 'Select', 172]] as const) if (press === 'Start' || !found) { pen.tab(g, m, label, left, 584, 136, false); taps.add(label, left, 576, 140, 64, press); }
     pen.say(g, m, found ? 'SEARCH RESULTS' : national ? 'NATIONAL DEX' : 'HOENN DEX', LEFT + 14, 24, 2, INK);
-    pen.right(g, m, `${count ? selected + 1 : 0}/${count}`, RIGHT - 4, 24, FAINT);
+    pen.right(g, m, `${count ? selected + 1 : 0}/${count}`, RIGHT + room.list - 4, 24, FAINT);
     const first = Math.max(0, Math.min(count - ROWS, this.scroll - (ROWS - 1) / 2));
     g.save();
-    g.beginPath(); g.rect(SPLIT, LIST_TOP - 6, WIDE - SPLIT, ROWS * STEP + 6); g.clip();
+    g.beginPath(); g.rect(SPLIT, LIST_TOP - 6, WIDE + room.list - SPLIT, ROWS * STEP + 6); g.clip();
     for (let n = Math.floor(first); n < Math.min(count, first + ROWS + 1); n++) {
       const entry = this.entry(m, at, n), here = n === selected, y = LIST_TOP + (n - first) * STEP, left = LEFT - (here ? 14 : 0) - ((y - LIST_TOP) / STEP) * 5 + 22, ink = here ? DARK_INK : entry.seen ? INK : '#5a6883', under = here ? ON_LIGHT : undefined;
       g.fillStyle = here ? INK : PANEL;
-      slab(g, left, y, RIGHT - 8 - left, ROW);
+      slab(g, left, y, RIGHT + room.list - 8 - left, ROW);
+      taps.line(`entry ${n}`, n, selected, left, y, RIGHT + room.list - left, ROW);
       g.fillStyle = here ? ACCENT : entry.seen ? TYPE_COLOURS[this.types(m, entry.dex)[0] ?? 0] ?? FAINT : '#3b475f';
       edge(g, left, y, 8, ROW);
       if (entry.owned) this.ball(g, left + 44, y + ROW / 2, 11);
@@ -149,21 +152,22 @@ export class Dex {
     if (count > ROWS) {
       const tall = ROWS * STEP - 5;
       g.fillStyle = PANEL;
-      g.fillRect(942, LIST_TOP, 8, tall);
+      g.fillRect(942 + room.list, LIST_TOP, 8, tall);
       g.fillStyle = ACCENT;
-      g.fillRect(942, LIST_TOP + (tall * first) / count, 8, Math.max(24, (tall * ROWS) / count));
+      g.fillRect(942 + room.list, LIST_TOP + (tall * first) / count, 8, Math.max(24, (tall * ROWS) / count));
     }
     if (u8[at + MENU] === 1) this.menu(g, m, found ? MENU_RESULTS : MENU_LIST, u16[(at + MENU_LINE) >> 1] ?? 0);
   }
 
   private menu(g: G, m: DexMemory, choices: string[], line: number): void {
-    g.fillStyle = 'rgba(9, 13, 24, 0.6)';
-    g.fillRect(0, 0, WIDE, TALL);
+    flood(g, 'rgba(9, 13, 24, 0.6)');
     const top = 320 - choices.length * 32;
+    taps.front();
     choices.forEach((name, n) => {
       const here = n === line, y = top + n * 64;
       g.fillStyle = here ? INK : PANEL;
       slab(g, 300, y, 360, 56);
+      taps.line(`choice ${n}`, n, line, 300, y - 4, 360, 64);
       g.fillStyle = ACCENT;
       edge(g, 300, y, 8, 56);
       this.pen.middle(g, m, name, 484, y + 12, 2, here ? DARK_INK : INK, here ? ON_LIGHT : undefined);
@@ -190,21 +194,21 @@ export class Dex {
     pen.say(g, m, `${entry.owned ? words(m.u8, m.rom + note, 12) : '?????'} POKéMON`, LEFT + 6, 144, 2, FAINT);
     let x = LEFT + 6;
     if (entry.owned) for (const type of this.types(m, entry.dex)) x += pen.chip(g, m, TYPE_NAMES[type] ?? '', x, 190, TYPE_COLOURS[type] ?? FAINT) + 6;
-    pen.row(g, m, 'HEIGHT', entry.owned ? `${((m.u16[half + 6] ?? 0) / 10).toFixed(1)} m` : '?', LEFT, 234, RIGHT);
-    pen.row(g, m, 'WEIGHT', entry.owned ? `${((m.u16[half + 7] ?? 0) / 10).toFixed(1)} kg` : '?', LEFT, 292, RIGHT);
+    pen.row(g, m, 'HEIGHT', entry.owned ? `${((m.u16[half + 6] ?? 0) / 10).toFixed(1)} m` : '?', LEFT, 234, (RIGHT + room.list));
+    pen.row(g, m, 'WEIGHT', entry.owned ? `${((m.u16[half + 7] ?? 0) / 10).toFixed(1)} kg` : '?', LEFT, 292, (RIGHT + room.list));
     g.fillStyle = PANEL;
-    slab(g, LEFT, 350, RIGHT - LEFT, 82);
+    slab(g, LEFT, 350, (RIGHT + room.list) - LEFT, 82);
     g.fillStyle = ACCENT;
     edge(g, LEFT, 350, 6, 82);
     pen.say(g, m, 'FOOTPRINT', LEFT + 28, 374, 2, FAINT);
-    if (entry.owned) this.footprint(g, m, this.species.get(entry.dex) ?? 0, RIGHT - 88, 358);
-    else pen.right(g, m, '?', RIGHT - 18, 374, INK);
+    if (entry.owned) this.footprint(g, m, this.species.get(entry.dex) ?? 0, (RIGHT + room.list) - 88, 358);
+    else pen.right(g, m, '?', (RIGHT + room.list) - 18, 374, INK);
     g.fillStyle = 'rgba(9, 13, 24, 0.5)';
-    g.fillRect(30, 458, 912, 164);
+    g.fillRect(30, 458, 912 + room.list, 164);
     g.fillStyle = '#1a2338';
-    g.fillRect(24, 452, 912, 164);
+    g.fillRect(24, 452, 912 + room.list, 164);
     g.fillStyle = ACCENT;
-    g.fillRect(24, 452, 912, 4);
+    g.fillRect(24, 452, 912 + room.list, 4);
     if (entry.owned) pen.lines(g, m, pen.pointed(m, note + 16, 220), 48, 466, 35);
     else pen.say(g, m, 'Catch one to learn more about it.', 48, 512, 2, FAINT);
   }
@@ -242,7 +246,7 @@ export class Dex {
     const { pen } = this, metres = Math.max(0.1, (m.u16[(m.rom + NOTES + entry.dex * NOTE_SIZE) / 2 + 6] ?? 10) / 10), figure = black.mon(entry.dex, false, false), hero = this.silhouette(black, slot);
     stage(g, TYPE_COLOURS[this.types(m, entry.dex)[0] ?? 0] ?? PANEL, WIDE + 60, TALL, now);
     g.fillStyle = 'rgba(9, 13, 24, 0.55)';
-    g.fillRect(0, 520, WIDE, 120);
+    g.fillRect(-room.left, 520, WIDE + room.left + room.right, 120);
     const floor = 520, one = 380 / Math.max(metres, HERO_METRES);
     if (figure) { const wide = figure.right - figure.left, tall = figure.bottom - figure.top; pen.stand(g, String(entry.dex), figure, 300, floor, Math.min((metres * one) / tall, 520 / wide), '#ffc857'); }
     if (hero) {
@@ -279,8 +283,7 @@ export class Dex {
     }
     this.map.getContext('2d')?.putImageData(land, 0, 0);
     this.glow.getContext('2d')?.putImageData(lit, 0, 0);
-    g.fillStyle = NIGHT;
-    g.fillRect(0, 0, WIDE, TALL);
+    flood(g, NIGHT);
     g.imageSmoothingEnabled = false;
     g.drawImage(this.map, 0, 0, WIDE, TALL);
     g.globalAlpha = 0.55 + Math.sin(now / 260) * 0.3;

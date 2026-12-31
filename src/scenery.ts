@@ -10,9 +10,6 @@ export interface Drift { image: HTMLCanvasElement; every: number[]; y: number; s
 export interface Setting { back: Layer; middle: Layer; grass: Layer; drifts: Drift[] }
 
 const SPAN = 256, GRASS = { tiles: 0x5f0740, map: 0x5f0bc0 };
-const LOGO = { tiles: 0xdde690, map: 0xde0644, colours: 0xdde258, banner: 0xddfd94, bannerColours: 0xdde438 };
-const BAR = { tiles: 0xc11bdc, colours: 0xc11bbc, cap: 2, empty: 3, full: 11 };
-const POKEDEX = 0x56b5b0, ENTRY = 32, HEIGHT = 12;
 const slow = 0x80 / 0x10000, brisk = 0x2000 / 0x10000;
 const CLOUDS: Passer[] = [
   { tile: 22, wide: 16, tall: 8, every: [8, 56, 240], y: 46, speed: 0x100 / 0x10000 },
@@ -27,6 +24,8 @@ const TREES: Passer[] = [
 ];
 const HOUSES: Passer[] = [{ tile: 0, wide: 32, tall: 32, every: [24, 64, 104, 144, 184, 224], y: 88, speed: 0x1000 / 0x10000 }];
 const SEA = { tiles: 0x5f0dbc, map: 0x5f1398, banks: 3, speeds: [slow / 4, slow] as [number, number], sheet: 0x5f16a8, passers: CLOUDS };
+const LOGO = { tiles: 0xdde690, map: 0xde0644, colours: 0xdde258 };
+const SIGNAL = { tiles: 0x2ed24c, colours: 0x2ed22c, first: 1, count: 4, adapter: [1, 2, 3, 4], waves: [5, 6] };
 const SCENES = {
   sea: { ...SEA, colours: 0x5f0cfc, grass: 0x5f06e0, paint: 0x5f1668 },
   sunset: { ...SEA, colours: 0x5f0d5c, grass: 0x5f0700, paint: 0x5f1688 },
@@ -74,22 +73,20 @@ export function setting(rom: Bytes, hour: Hour): Setting {
   };
 }
 
-/** The game's green health bar, empty and full, so any amount can be shown by drawing part of each. */
-export function bar(rom: Bytes, cells: number): { empty: HTMLCanvasElement; full: HTMLCanvasElement } {
-  const paint = colours(rom, BAR.colours, 16), tiles = rom.subarray(BAR.tiles);
-  const made = (tile: number) => picture(cells * 8 + 2, 8, (x, y) => { const edge = x === 0 || x === cells * 8 + 1, v = edge ? small(tiles, BAR.cap, 7, y) : small(tiles, tile, (x - 1) & 7, y); return v ? paint[v] : undefined; });
-  return { empty: made(BAR.empty), full: made(BAR.full) };
-}
-
-/** How tall the Pokedex says a Pokemon is, in metres. */
-export const metres = (rom: Bytes, dex: number): number => ((rom[POKEDEX + dex * ENTRY + HEIGHT] ?? 0) | ((rom[POKEDEX + dex * ENTRY + HEIGHT + 1] ?? 0) << 8)) / 10;
-
 export function logo(rom: Bytes): HTMLCanvasElement {
-  const tiles = unpack(rom, LOGO.tiles, 0x4000), map = unpack(rom, LOGO.map, 0x400), paint = colours(rom, LOGO.colours, 240), banner = unpack(rom, LOGO.banner, 0x1000), tint = colours(rom, LOGO.bannerColours, 16);
-  return picture(176, 84, (x, y) => {
-    const u = x - 34, v = y - 50;
-    if (u >= 0 && u < 128 && v >= 0 && v < 32) { const n = large(banner, (u >> 6) * 32 + (v >> 3) * 8 + ((u & 63) >> 3), u & 7, v & 7); if (n) return tint[n]; }
+  const tiles = unpack(rom, LOGO.tiles, 0x4000), map = unpack(rom, LOGO.map, 0x400), paint = colours(rom, LOGO.colours, 240);
+  return picture(176, 60, (x, y) => {
     const n = large(tiles, map[(y >> 3) * 32 + ((x + 3) >> 3)] ?? 0, (x + 3) & 7, y & 7);
     return n && n < 240 ? paint[n] : undefined;
   });
+}
+
+/** The game's own picture of a wireless link, from no waves to all of them, lifted off its card. The waves turn white to show against the sky. */
+export function signal(rom: Bytes): HTMLCanvasElement[] {
+  const tiles = unpack(rom, SIGNAL.tiles, 0x400), paint = colours(rom, SIGNAL.colours, 16);
+  return Array.from({ length: SIGNAL.count }, (_, n) => picture(16, 16, (x, y) => {
+    if (x < 2 || x > 13 || y < 1 || y > 14) return undefined;
+    const v = small(tiles, (SIGNAL.first + n) * 4 + (y >> 3) * 2 + (x >> 3), x & 7, y & 7);
+    return SIGNAL.waves.includes(v) ? [255, 255, 255] : SIGNAL.adapter.includes(v) ? paint[v] : undefined;
+  }));
 }

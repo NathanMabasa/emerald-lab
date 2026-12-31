@@ -1,5 +1,7 @@
 /** Emerald's world as solid models with real light, drawn by the graphics chip behind the game's own words and menus. */
 import { Color, DataTexture, DirectionalLight, DoubleSide, HemisphereLight, Mesh, type MeshLambertMaterial, NearestFilter, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, RGBAFormat, SRGBColorSpace, Scene, Vector3, WebGLRenderer, type BufferAttribute } from 'three';
+import { Ahead } from './ahead';
+import { Den } from './den';
 import { Finisher } from './finish';
 import { Glade } from './glade';
 import { Hall } from './hall';
@@ -8,9 +10,14 @@ import { Motes } from './motes';
 import { type Nature, loadNature } from './nature';
 import { paint, shared, surface } from './paint3d';
 import type { Air } from './sky';
+import { Steps } from './steps';
 import { type Actor, type MapView, type Memory, PEOPLE, World } from './world';
 
-const BORDER = 7, PITCH = (41 * Math.PI) / 180, VIEW = 30, AWAY = 18.5, KEPT = 2, PICTURE = 64;
+const BORDER = 7, PITCH = (41 * Math.PI) / 180, VIEW = 30, AWAY = 18.5, PICTURE = 64;
+/** Areas stay built until they cover this many squares together. A square takes about 20 KB, and a phone stops an app that takes too much. */
+const ROOMY = 14000;
+/** How long each picture may spend building: a little while walking, more when the hero is already there. */
+const IDLE = 3, HURRY = 14, APPEAR = 220;
 // Looking down shortens people, so they are drawn a little taller to look right.
 const UPRIGHT = 1.2, SLOW = 21, PATIENCE = 70, STEADY = 3;
 /** Best first. The picture steps down by itself when a phone cannot keep up. */
@@ -38,6 +45,14 @@ export class Diorama {
   private readonly renderer: WebGLRenderer;
   private readonly finish = new Finisher();
   private readonly world = new World();
+  /** Draws up areas over many pictures, so nothing else may use it meanwhile. */
+  private readonly second = new World();
+  private readonly ahead = new Ahead();
+  private job: { key: string; work: Generator<undefined, Land, undefined>; spent: number; live?: boolean } | null = null;
+  private dark = 0;
+  private readonly steps = new Steps();
+  /** The square the hero last stepped onto. */
+  private trod = '';
   private readonly outside = new Scene();
   private readonly arena = new Scene();
   private readonly camera = new PerspectiveCamera(VIEW, 1.5, 0.5, 90);
@@ -49,7 +64,7 @@ export class Diorama {
   private readonly figures: Figure[] = [];
   private readonly lands: (Land | Hall)[] = [];
   private land: Land | Hall | null = null;
-  private glade: { of: string; scene: Glade } | null = null;
+  private glade: { of: string; scene: Glade | Den } | null = null;
   private size = '';
   private slow = 0;
   private last = 0;
@@ -70,8 +85,8 @@ export class Diorama {
     this.renderer.shadowMap.type = PCFShadowMap;
     this.renderer.info.autoReset = false;
     this.renderer.debug.onShaderError = () => { this.failed = true; };
-    this.outside.add(...this.lamps, this.lantern, this.motes[0].points);
-    this.arena.add(this.motes[1].points);
+    this.outside.add(...this.lamps, this.lantern, this.motes[0].points, this.motes[0].wisps, this.steps.points);
+    this.arena.add(this.motes[1].points, this.motes[1].wisps);
     this.setQuality(0);
   }
 
@@ -99,8 +114,12 @@ export class Diorama {
   /** Draws the hero's surroundings. */
   walk(memory: Memory, map: MapView, place: Setting, actors: Actor[], air: Air, dark: number, fade: number, now: number): void {
     this.pace(now);
-    const land = this.settle(memory, map, place);
-    if (!land) return;
+    const found = this.settle(memory, map, place);
+    if (!found) { this.blank(); this.dark = now; return; }
+    const { land } = found;
+    // Until a joined area is ready the hero walks on across the old one, which already shows its edge.
+    if (found.x || found.z) map = { ...map, heroX: map.heroX + found.x, heroY: map.heroY + found.z };
+    fade *= Math.min(1, (now - this.dark) / APPEAR);
     const x = map.heroX + BORDER + (120 - map.left) / 16, z = map.heroY + BORDER + (88 - map.top) / 16, time = now / 1000, aspect = this.fit(this.camera);
     const high = land.heightAt(x, z);
     this.floor += (high - this.floor) * 0.18;
@@ -119,52 +138,72 @@ export class Diorama {
     this.lantern.position.set(x, high + 1.5, z + 0.7);
     this.gloom(place, dark, air);
     shared.time.value = time;
-    shared.wind.value = 0.8 + air.rain * 1.5 + air.snow * 0.4;
-    this.motes[0].update(time, target, this.canvas.height, air);
+    shared.wind.value = 1 + air.rain * 1.3 + air.sand * 1.5;
+    this.tread(memory, land, map, x, z);
+    this.motes[0].update(time, target, this.canvas.height, air, place, land instanceof Land && land.plan.plants.length > 0);
     const mist = open ? this.mist(air) : dark ? paint(2, 2, 5) : (INSIDE[place] as Color);
     this.outside.background = mist;
-    this.draw(this.outside, this.camera, { focus: away, clear: 3.4, ease: 10, blur: 1, mist, from: away + 4 - air.fog * 11, thick: 0.01 + air.fog * 0.045 + air.rain * 0.012, low: 1.2, most: 0.85, bloom: 0.55 + air.lamp * 0.5 + gold * 0.35, shade: 0.3 * air.calm * (1 - air.lamp), fade, time, rich: 1.1 + 0.16 * Math.max(sunny, gold), warm: 0.35 + 0.65 * sunny, lines: 0 });
+    this.draw(this.outside, this.camera, { focus: away, clear: 3.4, ease: 10, blur: 1, mist, from: away + 4 - air.fog * 11, thick: 0.01 + air.fog * 0.045 + air.rain * 0.012 + air.sand * 0.03 + air.ash * 0.012, low: 1.2, most: 0.85, bloom: 0.55 + air.lamp * 0.5 + gold * 0.35, shade: 0.3 * air.calm * (1 - air.lamp), fade, time, rich: 1.1 + 0.16 * Math.max(sunny, gold), warm: 0.35 + 0.65 * sunny, lines: 0 });
   }
 
   /** Draws the battlefield behind the fighters. `pan`, `zoom` and `shake` follow the battle's own camera. */
-  fight(memory: Memory, map: MapView, air: Air, view: { pan: number; zoom: number; shake: number }, fade: number, now: number): void {
+  fight(memory: Memory, map: MapView, place: Setting, air: Air, view: { pan: number; zoom: number; shake: number }, fade: number, now: number): void {
     this.pace(now);
-    const land = this.settle(memory, map, 'field');
-    if (!(land instanceof Land)) return;
-    const time = now / 1000;
-    if (this.glade?.of !== land.plan.key) {
-      this.glade?.scene.group.removeFromParent();
-      this.glade?.scene.dispose();
-      this.glade = { of: land.plan.key, scene: new Glade(land.plan, this.nature) };
-      this.arena.add(this.glade.scene.group);
-    }
+    const time = now / 1000, scene = this.ground(memory, map, place);
+    if (!scene) return;
     this.fit(this.lens);
     this.lens.position.set(view.pan * 0.0286 + view.shake * 0.006, 1.15, 0);
     this.lens.rotation.set((-9.5 * Math.PI) / 180, view.pan * 0.0058, 0, 'YXZ');
     this.lens.zoom = 2 - view.zoom;
     this.lens.updateProjectionMatrix();
     this.lens.updateMatrixWorld();
-    const middle = new Vector3(0, 0, -9), sun = this.shine(1, air, middle, 17), mist = this.mist(air), { sky } = this.glade.scene, dusk = this.dusk(air);
+    const middle = new Vector3(0, 0, -9), sun = this.shine(1, air, middle, 17), mist = scene instanceof Den ? place === 'room' ? scene.tone.clone().multiplyScalar(0.5) : INSIDE[place] as Color : this.mist(air), dusk = this.dusk(air);
     this.deepen(1, air);
-    this.glade.scene.dapple.value = air.calm * (1 - air.lamp * 0.7);
-    sky.high.value.copy(mix(mix(mix(paint(48, 128, 222), paint(92, 104, 196), dusk), paint(10, 16, 44), air.lamp), paint(104, 118, 138), (1 - air.calm) * (1 - air.lamp * 0.8)));
-    sky.low.value.copy(mist);
-    sky.sun.value.copy(sun).setZ(-Math.abs(sun.z)).setY(sun.y * 0.42);
-    sky.glow.value.copy(mix(mix(paint(255, 244, 220), paint(255, 176, 96), dusk), paint(168, 190, 255), air.lamp)).multiplyScalar(air.calm);
-    sky.time.value = time;
-    sky.night.value = air.lamp * air.calm;
+    this.arena.background = scene instanceof Den ? mist : null;
+    if (scene instanceof Den) this.enclose(place);
+    else {
+      const { sky } = scene;
+      scene.dapple.value = air.calm * (1 - air.lamp * 0.7);
+      sky.high.value.copy(mix(mix(mix(paint(48, 128, 222), paint(92, 104, 196), dusk), paint(10, 16, 44), air.lamp), paint(104, 118, 138), (1 - air.calm) * (1 - air.lamp * 0.8)));
+      sky.low.value.copy(mist);
+      sky.sun.value.copy(sun).setZ(-Math.abs(sun.z)).setY(sun.y * 0.42);
+      sky.glow.value.copy(mix(mix(paint(255, 244, 220), paint(255, 176, 96), dusk), paint(168, 190, 255), air.lamp)).multiplyScalar(air.calm);
+      sky.time.value = time;
+      sky.night.value = air.lamp * air.calm;
+    }
     shared.time.value = time;
-    shared.wind.value = 0.8 + air.rain * 1.5;
+    shared.wind.value = 1 + air.rain * 1.3 + air.sand * 1.5;
     shared.hero.value.set(0, 0, 0, 0);
     shared.feet.value.set(0, 0, 99, 0);
-    this.motes[1].update(time, new Vector3(0, 0, -5), this.canvas.height, air);
+    this.motes[1].update(time, new Vector3(0, 0, -5), this.canvas.height, air, place, true, true);
     this.draw(this.arena, this.lens, { focus: 7, clear: 9, ease: 16, blur: 0.5, mist, from: 20 - air.fog * 16, thick: 0.007 + air.fog * 0.06 + air.rain * 0.02, low: 1, most: 0.8, bloom: 0.6 + air.lamp * 0.4, shade: 0.3 * air.calm * (1 - air.lamp), fade, time, rich: 1.28, warm: 0, lines: 330 });
+  }
+
+  /** The battlefield for where the hero is, kept until they fight somewhere else. */
+  private ground(memory: Memory, map: MapView, place: Setting): Glade | Den | null {
+    const land = place === 'field' ? this.settle(memory, map, place)?.land ?? null : null, of = land ? land.plan.key : `${this.world.mapKey(memory, map)}:${map.heroX}:${map.heroY}`;
+    if (this.glade?.of === of) return this.glade.scene;
+    if (place === 'field' && !(land instanceof Land)) return null;
+    const scene = land instanceof Land ? new Glade(land.plan, this.nature) : new Den(this.world.corner(memory, map, place));
+    this.glade?.scene.group.removeFromParent();
+    this.glade?.scene.dispose();
+    this.glade = { of, scene };
+    this.arena.add(scene.group);
+    return scene;
+  }
+
+  private enclose(place: Setting): void {
+    const { sun, sky } = this.lights[1] as { sun: DirectionalLight; sky: HemisphereLight };
+    sun.intensity *= place === 'room' ? 0.8 : 0.55;
+    if (place === 'deep') { sky.color.lerp(paint(60, 150, 230), 0.7); sun.color.lerp(paint(110, 200, 255), 0.7); }
   }
 
   /** Keeps a room in the middle of the picture, so a small one is not half empty space. */
   private frame({ plan: { bounds: b } }: Hall, x: number, z: number, aspect: number): [number, number, number] {
     const across = b.right - b.left, near = Math.max(0.62, Math.min(1, (across + 1) / 13)), reach = (AWAY / this.zoom) * near * Math.tan((VIEW * Math.PI) / 360), hold = (v: number, from: number, to: number) => (from >= to ? (from + to) / 2 : Math.max(from, Math.min(to, v)));
-    return [hold(x, b.left + reach * aspect * 0.92, b.right - reach * aspect * 0.92), hold(z, b.top + reach * 1.5, b.bottom - reach * 1.15), near];
+    // The hero never goes so far to one side that a thumb or a button covers them.
+    const middle = hold(x, b.left + reach * aspect * 0.92, b.right - reach * aspect * 0.92), aside = reach * aspect * 0.42;
+    return [Math.max(x - aside, Math.min(x + aside, middle)), Math.max(z - reach * 0.4, Math.min(z + reach * 0.8, hold(z, b.top + reach * 1.5, b.bottom - reach * 1.15))), near];
   }
 
   /** Caves are dim around the hero's lantern. `dark` is how many squares the game lets the hero see there, or 0 when the place is lit. */
@@ -192,11 +231,26 @@ export class Diorama {
     this.report.triangles = info.render.triangles;
   }
 
+  private tread(memory: Memory, land: Land | Hall, map: MapView, x: number, z: number): void {
+    const now = `${map.heroX},${map.heroY}`, was = this.trod.split(',').map(Number), far = Math.abs((was[0] ?? 0) - map.heroX) + Math.abs((was[1] ?? 0) - map.heroY);
+    this.trod = now;
+    if (far > 2) this.steps.clear();
+    // The game's own splashes cover the water.
+    else if (far && land instanceof Land && !this.world.isWater(memory, map, map.heroX, map.heroY)) { const tone = land.tint(x, z); if (tone) this.steps.kick(x, land.heightAt(x, z), z, tone, land.tufted(x, z) ? 9 : 4); }
+    this.steps.update(this.step);
+  }
+
+  private blank(): void {
+    this.renderer.setRenderTarget(null);
+    this.renderer.setClearColor(0x000000, 1);
+    this.renderer.clear();
+  }
+
   private dusk({ tint, lamp }: Air): number { return Math.max(0, Math.min(1, (tint[0] - tint[2] - 14) / 80)) * (1 - lamp); }
 
   private mist(air: Air): Color {
     const day = mix(paint(196, 226, 232), paint(255, 196, 142), this.dusk(air));
-    return mix(mix(day, paint(150, 164, 174), (1 - air.calm) * 0.8), paint(22, 32, 66), air.lamp * 0.94);
+    return mix(mix(mix(day, paint(150, 164, 174), (1 - air.calm) * 0.8), paint(222, 184, 120), air.sand * 0.85), paint(22, 32, 66), air.lamp * 0.94);
   }
 
   /** A stronger sun against a dimmer sky: the gap between them is what makes the colours glow. */
@@ -224,21 +278,75 @@ export class Diorama {
   }
 
   /** The game loads a map on its own thread while we watch. Until it holds still the last picture stays up, because a map read halfway would be kept as the real one. */
-  private settle(memory: Memory, map: MapView, place: Setting): Land | Hall | null {
-    const key = this.world.mapKey(memory, map);
-    if (this.land?.plan.key === key) return this.land;
-    const at = this.lands.findIndex((l) => l.plan.key === key);
+  private settle(memory: Memory, map: MapView, place: Setting): { land: Land | Hall; x: number; z: number } | null {
+    const key = this.world.mapKey(memory, map), here = (land: Land | Hall) => ({ land, x: 0, z: 0 });
+    if (this.land?.plan.key === key) { this.prepare(memory, map, place); return here(this.land); }
+    const known = this.lands.find((l) => l.plan.key === key);
+    if (known) return here(this.enter(known));
     this.seen = key === this.coming ? this.seen + 1 : 1;
     this.coming = key;
-    if (at < 0 && this.seen < STEADY) return null;
-    const began = performance.now(), land = at >= 0 ? (this.lands.splice(at, 1)[0] as Land | Hall) : place === 'room' ? new Hall(this.world.interior(memory, map)) : new Land(this.world.blueprint(memory, map), this.nature);
-    if (land.plan.key !== key) { land.dispose(); this.seen = 0; return null; }
+    const was = this.land instanceof Land && place === 'field' ? this.ahead.shift(memory, Number(this.land.plan.key.split(':')[0])) : null;
+    if (this.seen >= STEADY) {
+      if (place === 'room') { const began = performance.now(), hall = new Hall(this.world.interior(memory, map)); this.report.built = performance.now() - began; if (hall.plan.key === key) return here(this.enter(hall)); hall.dispose(); }
+      else {
+        if (this.job?.key !== key) this.job = { key, work: this.raise(memory, map), spent: 0, live: true };
+        // Nobody can see the old area through a door, so the new one may take as long as it needs behind the dark.
+        const land = this.advance(was ? HURRY : Infinity);
+        if (land?.plan.key === key) return here(this.enter(land));
+        if (land) { land.dispose(); this.seen = 0; }
+      }
+    }
+    return was && this.land ? { land: this.land, ...was } : null;
+  }
+
+  private *raise(memory: Memory, map: MapView): Generator<undefined, Land, undefined> {
+    const land = yield* new Land(yield* this.second.draft(memory, map)).grow(this.nature);
+    // Sending the pictures to the graphics chip now saves a pause when they are first seen.
+    for (const t of land.pictures) { this.renderer.initTexture(t); yield; }
+    return land;
+  }
+
+  /** Works on the area being built for a few thousandths of a second. */
+  private advance(budget: number): Land | null {
+    const { job } = this, began = performance.now();
+    if (!job) return null;
+    for (;;) {
+      const step = job.work.next();
+      if (step.done) { this.job = null; this.report.built = job.spent + performance.now() - began; return step.value; }
+      if (performance.now() - began > budget) { job.spent += performance.now() - began; return null; }
+    }
+  }
+
+  /** Builds the next area while the hero is still walking towards it. */
+  private prepare(memory: Memory, map: MapView, place: Setting): void {
+    if (place !== 'field') return;
+    // This one reads the game as it runs, so it is only right while the hero is still in that area.
+    if (this.job?.live && this.job.key !== this.world.mapKey(memory, map)) this.job = null;
+    if (this.job) {
+      const land = this.advance(IDLE);
+      if (land) this.keep(land);
+      return;
+    }
+    if (this.drawn % 20) return;
+    const next = this.ahead.nearest(memory, map);
+    if (next === null || this.lands.some((l) => l.plan.key.startsWith(`${memory.u32[next >> 2]}:`))) return;
+    const plan = this.ahead.layout(memory, next);
+    this.job = { key: this.second.mapKey(plan.memory, plan.map), work: this.raise(plan.memory, plan.map), spent: 0 };
+  }
+
+  private keep(land: Land | Hall): void {
+    this.lands.push(land);
+    const squares = () => this.lands.reduce((n, l) => n + l.plan.wide * l.plan.tall, 0);
+    while (this.lands.length > 2 && squares() > ROOMY) this.lands.splice(this.lands.findIndex((l) => l !== this.land), 1)[0]?.dispose();
+  }
+
+  private enter(land: Land | Hall): Land | Hall {
     this.land?.group.removeFromParent();
     this.outside.add(land.group);
     this.land = land;
-    this.lands.push(land);
-    while (this.lands.length > KEPT) this.lands.shift()?.dispose();
-    this.report.built = performance.now() - began;
+    const at = this.lands.indexOf(land);
+    if (at >= 0) this.lands.splice(at, 1);
+    this.keep(land);
     this.last = 0;
     return land;
   }

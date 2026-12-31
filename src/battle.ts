@@ -1,6 +1,8 @@
 import { type Black, type Figure, THROW } from './black';
 import { type Look, battleColour } from './hero';
 import { Panels } from './panels';
+import { taps } from './taps';
+import { ACCENT, TALL, WIDE, Windows, room, stage } from './windows';
 import { unpack } from './world';
 
 /** Draws the running battle over the 3D map: everything the game shows except its own flat backdrop. */
@@ -11,6 +13,10 @@ const W = 240, H = 160, SCALE = 4, BACKDROP = 3;
 const UNFADED_COLOURS = 0x37714, FIGHTERS = 0x24084, FIGHTER_SIZE = 0x58, HP = 0x28, MAX_HP = 0x2c;
 const SIZES = [[[8, 8], [16, 16], [32, 32], [64, 64]], [[16, 8], [32, 8], [32, 16], [64, 32]], [[8, 16], [8, 32], [16, 32], [32, 64]]] as const;
 const SPRITES = 0x20630, SPRITE_SIZE = 0x44, SPRITE_COUNT = 64, STATUS = 0x4c;
+/** Emerald lifts these off the ground because its own pictures of them fly. Black's stand, so they come back down by as much. */
+const PLANTED = new Map([[16, 16], [18, 4], [100, 10], [101, 12], [149, 6], [166, 8], [201, 8], [279, 8], [330, 7], [343, 4], [354, 8], [386, 8]]);
+/** The introduction's text box, and the rows of it that hold words. */
+const ASKED_BANK = 15, SPOKEN = { top: 114, first: 6, last: 38 };
 const MON_COLOURS = 0x303678, SHINY_COLOURS = 0x304438, NATIONAL_NUMBER = 0x31dc82, LAST_SPECIES = 411;
 const TEXT_TOP = 112, FAR_SIDE = [1, 3];
 const LOW_HEALTH = 0.25, NEARER = 1.4, THROW_STEPS = [2, 22, 48, 74], FIGHTER_TINT = 0.55;
@@ -29,12 +35,18 @@ export class Battle {
   private hitPower = 0;
   private struck = 0;
   private readonly panels = new Panels();
+  private hovering: number[] = [];
+  private planted: number[] = [];
   private readonly stands: Stand[] = [];
   private readonly paints = new Map<number, Uint16Array>();
   private readonly figure = Object.assign(document.createElement('canvas'), { width: THROW.wide, height: 96 });
 
   /** Set on touch screens, where the health boxes and the words are drawn away from the fighters. */
   apart: { theirs: HTMLCanvasElement; ours: HTMLCanvasElement; words: HTMLCanvasElement } | null = null;
+  /** The Pokemon before and after, while one evolves. */
+  changing: number[] = [];
+  private readonly spare = Object.assign(document.createElement('canvas'), { width: W, height: TEXT_TOP });
+  private readonly asked = new Windows();
   private readonly aside = Object.assign(document.createElement('canvas'), { width: W, height: H });
   private hud: Uint32Array | null = null;
   get arrow(): { left: number; top: number } | null { return this.panels.arrow; }
@@ -73,6 +85,8 @@ export class Battle {
     const px = new Uint32Array(this.image.data.buffer), io = m.io >> 1, display = m.u16[io] ?? 0;
     const allowed = this.windows(m, display), blend = m.u16[io + 40] ?? 0, amounts = m.u16[io + 41] ?? 0;
     const soft = ((blend >> 6) & 3) === 1, front = Math.min(16, amounts & 31) / 16;
+    // The light a Pokemon evolves in was drawn for a small screen, so it is stretched over all of this one.
+    const light = this.changing.length ? new ImageData(W, TEXT_TOP) : null, glow = light && new Uint32Array(light.data.buffer);
     this.panels.begin();
     this.panels.light = this.apart !== null;
     const beside = this.apart ? new ImageData(W, H) : null, hud = this.hud = beside && new Uint32Array(beside.data.buffer);
@@ -85,12 +99,18 @@ export class Battle {
           const i = y * W + x;
           if (!((allowed[i] ?? 0) & (1 << bg))) continue;
           const c = pixel(bg, x, y);
-          if (c) this.put(px, i, colours[c] ?? 0, alpha);
+          if (c) this.put(glow ?? px, i, colours[c] ?? 0, alpha);
         }
       }
       if (display & 0x1000) this.sprites(g, px, m, colours, lit, priority, allowed, front, tint, now);
     }
-    if (display & 0xe000) for (let i = 0; i < W * H; i++) if (!((allowed[i] ?? 0) & (1 << BACKDROP))) px[i] = (px[i] ?? 0) >>> 24 ? px[i] ?? 0 : 0xff000000;
+    if (display & 0xe000 && !glow) for (let i = 0; i < W * H; i++) if (!((allowed[i] ?? 0) & (1 << BACKDROP))) px[i] = (px[i] ?? 0) >>> 24 ? px[i] ?? 0 : 0xff000000;
+    if (light) {
+      const wide = WIDE + room.left + room.right;
+      this.spare.getContext('2d')?.putImageData(light, 0, 0);
+      g.imageSmoothingEnabled = true;
+      g.drawImage(this.spare, 0, 0, W, TEXT_TOP, -room.left, -(wide * TEXT_TOP / W - TALL) / 2 - 60, wide, wide * TEXT_TOP / W);
+    }
     this.panels.draw(g, now, this.fade(m), beside !== null);
     if (beside && this.apart) this.settle(beside, this.apart);
     this.picture.getContext('2d')?.putImageData(this.image, 0, 0);
@@ -113,45 +133,58 @@ export class Battle {
 
   /** Draws a plain game screen in full, so the chosen hero can stand in it. Only used while that hero is showing. */
   introduce(g: CanvasRenderingContext2D, m: BattleMemory, colours: Uint32Array, pixel: BackgroundPixel, now: number): boolean {
-    if (this.look.art !== 'black' || !this.black.ready) return false;
-    const { u8, u16, oam, wram, rom } = m, display = u16[m.io >> 1] ?? 0;
-    const bank = Array.from({ length: 16 }, (_, n) => n).find((n) => Array.from({ length: 15 }, (_, i) => i + 1).every((i) => {
+    const { u8, u16, oam, wram, rom } = m, display = u16[m.io >> 1] ?? 0, shown = colours.slice(), black = this.look.art === 'black' && this.black.ready;
+    const bank = black ? Array.from({ length: 16 }, (_, n) => n).find((n) => Array.from({ length: 15 }, (_, i) => i + 1).every((i) => {
       const at = rom + battleColour(this.look.slot, i);
       return u16[((wram + UNFADED_COLOURS) >> 1) + 256 + n * 16 + i] === ((u8[at] ?? 0) | ((u8[at + 1] ?? 0) << 8));
-    }));
-    if (bank === undefined) return false;
-    for (let n = 0; n < 128; n++) {
-      const at = (oam >> 1) + n * 4, a = u16[at] ?? 0, b = u16[at + 1] ?? 0, c = u16[at + 2] ?? 0;
-      if ((a & 0x300) === 0x200 || a >> 14 || b >> 14 !== 3 || c >> 12 !== bank) continue;
-      const pose = this.black.pose(this.look.slot), x = (b & 0x1ff) >= W ? (b & 0x1ff) - 512 : b & 0x1ff, y = (a & 255) >= H ? (a & 255) - 256 : a & 255;
-      if (!pose || x <= -64 || y <= -64) return false;
-      this.scene(g, m, colours, pixel, display);
-      const soft = (a & 0xc00) === 0x400 ? Math.min(16, (u16[(m.io >> 1) + 41] ?? 0) & 31) / 16 : 1;
-      this.show(pose);
-      g.globalAlpha = soft;
-      g.drawImage(this.figure, 0, 0, 80, 80, (x - 8) * SCALE, (y - 14 + Math.sin(now / 700) * 0.4) * SCALE, 80 * SCALE, 80 * SCALE);
-      g.globalAlpha = 1;
-      return true;
-    }
-    return false;
-  }
-
-  private scene(g: CanvasRenderingContext2D, m: BattleMemory, colours: Uint32Array, pixel: BackgroundPixel, display: number): void {
+    })) : undefined;
+    if (bank !== undefined) shown.fill(0, 256 + bank * 16, 272 + bank * 16);
+    stage(g, '#2f8f5a', WIDE + 40, TALL, now);
     this.image = new ImageData(W, H);
-    const px = new Uint32Array(this.image.data.buffer).fill(colours[0] ?? 0xff000000), allowed = this.windows(m, display), io = m.io >> 1;
-    const bright = m.u16[io + 40] ?? 0, level = Math.min(16, (m.u16[io + 42] ?? 0) & 31) / 16, mode = (bright >> 6) & 3;
-    for (let priority = 3; priority >= 0; priority--) for (const bg of [3, 2, 1, 0]) {
-      if (!(display & (0x100 << bg)) || ((m.u16[io + 4 + bg] ?? 0) & 3) !== priority) continue;
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        const i = y * W + x, c = (allowed[i] ?? 0) & (1 << bg) ? pixel(bg, x, y) : 0;
-        if (!c) continue;
-        px[i] = colours[c] ?? 0;
-        if (mode >= 2 && bright & (1 << bg) && (allowed[i] ?? 0) & 0x20) this.put(px, i, mode === 2 ? 0xffffffff : 0xff000000, level);
-      }
-    }
+    const px = new Uint32Array(this.image.data.buffer), allowed = this.windows(m, display), soft = Math.min(16, (u16[(m.io >> 1) + 41] ?? 0) & 31) / 16;
+    if (display & 0x1000) for (const priority of [3, 2, 1, 0]) this.sprites(g, px, m, shown, shown, priority, allowed, soft, [0, 0, 0], now);
     this.picture.getContext('2d')?.putImageData(this.image, 0, 0);
     g.imageSmoothingEnabled = false;
     g.drawImage(this.picture, 0, 0, W * SCALE, H * SCALE);
+    for (let n = 0; n < 128 && bank !== undefined; n++) {
+      const at = (oam >> 1) + n * 4, a = u16[at] ?? 0, b = u16[at + 1] ?? 0, c = u16[at + 2] ?? 0;
+      if ((a & 0x300) === 0x200 || a >> 14 || b >> 14 !== 3 || c >> 12 !== bank) continue;
+      const pose = this.black.pose(this.look.slot), x = (b & 0x1ff) >= W ? (b & 0x1ff) - 512 : b & 0x1ff, y = (a & 255) >= H ? (a & 255) - 256 : a & 255;
+      if (!pose || x <= -64 || y <= -64) break;
+      this.show(pose);
+      g.globalAlpha = (a & 0xc00) === 0x400 ? soft : 1;
+      g.drawImage(this.figure, 0, 0, 80, 80, (x - 8) * SCALE, (y - 14 + Math.sin(now / 700) * 0.4) * SCALE, 80 * SCALE, 80 * SCALE);
+      g.globalAlpha = 1;
+      break;
+    }
+    if (display & 0x100) { this.speak(g, pixel); this.asked.draw(g, (_, x, y) => (y < SPOKEN.top - 2 ? pixel(0, x, y) : 0), 0, ASKED_BANK); }
+    return true;
+  }
+
+  /** While a Pokemon evolves the game may ask yes or no, with its own arrow in the box on the right. */
+  answers(): void {
+    const { arrow } = this;
+    if (!arrow || arrow.left < 180 || arrow.top >= TEXT_TOP) return;
+    const now = arrow.top >= 80 ? 1 : 0;
+    ['yes', 'no'].forEach((name, n) => taps.line(name, n, now, 740, 264 + n * 64, 220, 64));
+  }
+
+  /** What Professor Birch is saying, on a panel of ours. */
+  private speak(g: CanvasRenderingContext2D, pixel: BackgroundPixel): void {
+    const words = new ImageData(W, H - SPOKEN.top), px = new Uint32Array(words.data.buffer);
+    for (let y = SPOKEN.first; y < SPOKEN.last; y++) for (let x = 16; x < W - 16; x++) {
+      const c = pixel(0, x, y + SPOKEN.top) & 15;
+      if (c === 2 || c === 3) px[y * W + x] = c === 2 ? 0xfffaf6f2 : 0xff5c4636;
+    }
+    const top = SPOKEN.top * SCALE;
+    g.fillStyle = 'rgba(9, 13, 24, 0.55)'; g.fillRect(30, top + 6, WIDE - 48, 176);
+    g.fillStyle = '#1a2338'; g.fillRect(24, top, WIDE - 48, 176);
+    g.fillStyle = ACCENT; g.fillRect(24, top, WIDE - 48, 4);
+    const lettering = this.picture.getContext('2d');
+    lettering?.clearRect(0, 0, W, H);
+    lettering?.putImageData(words, 0, SPOKEN.top);
+    g.drawImage(this.picture, 0, 0, W * SCALE, H * SCALE);
+    taps.add('words', 24, top, WIDE - 48, 176, 'A');
   }
 
   private put(px: Uint32Array, i: number, colour: number, alpha: number): void {
@@ -181,6 +214,8 @@ export class Battle {
 
   private sprites(g: CanvasRenderingContext2D, px: Uint32Array, { u8, u16, oam, vram, wram, rom }: BattleMemory, colours: Uint32Array, lit: Uint32Array, wanted: number, allowed: Uint8Array, front: number, tint: readonly number[], now: number): void {
     const word = (i: number) => u16[(oam >> 1) + i] ?? 0, signed = (v: number) => (v << 16) >> 16;
+    if (wanted === 3) this.hovering = [];
+    if (wanted === 2) this.planted = [];
     for (let n = 127; n >= 0; n--) {
       const a = word(n * 4), b = word(n * 4 + 1), c = word(n * 4 + 2), affine = a & 0x100;
       if (((c >> 10) & 3) !== wanted || (!affine && a & 0x200) || (a & 0xc00) === 0x800) continue;
@@ -189,6 +224,16 @@ export class Battle {
       const [w, h] = shape, grow = affine && a & 0x200 ? 2 : 1, boxW = w * grow, boxH = h * grow;
       const x0 = (b & 0x1ff) >= W ? (b & 0x1ff) - 512 : b & 0x1ff, y0 = (a & 255) >= H ? (a & 255) - 256 : a & 255;
       if (x0 <= -boxW || y0 <= -boxH) continue;
+      // The game marks the ground below a Pokemon that hovers. Ours is soft, and stands in for the one at its feet.
+      if (wanted === 3 && w === 32 && h === 8 && !affine) {
+        if (this.planted.some((x) => Math.abs(x - x0 - 16) < 24)) continue;
+        this.hovering.push(x0 + 16);
+        g.fillStyle = 'rgba(11, 18, 48, 0.3)';
+        g.beginPath();
+        g.ellipse((x0 + 16) * SCALE, (y0 + 4) * SCALE, 17 * SCALE, 3.6 * SCALE, 0, 0, Math.PI * 2);
+        g.fill();
+        continue;
+      }
       const k = ((b >> 9) & 31) * 16, pa = affine ? signed(word(k + 3)) : 256, pb = affine ? signed(word(k + 7)) : 0, pc = affine ? signed(word(k + 11)) : 0, pd = affine ? signed(word(k + 15)) : 256;
       const alpha = (a & 0xc00) === 0x400 ? front : 1;
       const fighter = wanted === 2 && w === 64 && h === 64, paints = fighter ? lit : colours;
@@ -238,7 +283,7 @@ export class Battle {
     if (!bottom) return false;
     const det = at.pa * at.pd - at.pb * at.pc;
     if (!det) return true;
-    const back = !at.caught && (at.bank === 0 || at.bank === 2), middle = (left + right) / 2 - 32;
+    const back = !at.caught && !this.changing.length && (at.bank === 0 || at.bank === 2), middle = (left + right) / 2 - 32;
     g.save();
     g.globalAlpha = at.alpha;
     g.imageSmoothingEnabled = false;
@@ -257,15 +302,17 @@ export class Battle {
     const key = `${found.dex}${found.shiny}`, stand = this.stands[at.bank];
     if (stand?.key !== key || bottom > stand.bottom) this.stands[at.bank] = { key, bottom };
     const feet = (this.stands[at.bank]?.bottom ?? bottom) - 32, wide = figure.right - figure.left, tall = figure.bottom - figure.top;
-    const near = back && this.apart, size = Math.min(1, 74 / tall) * (near ? NEARER : 1), lift = near ? -7 : back ? 3 : 0;
-    const f = at.caught ? undefined : this.fighters[at.bank], weak = f && f.max && f.hp / f.max <= LOW_HEALTH, pace = f?.asleep ? 1100 : weak ? 260 : 520;
+    const down = back || at.caught ? 0 : PLANTED.get(found.dex) ?? 0;
+    if (down) this.planted.push(at.x);
+    const near = back && this.apart, size = Math.min(1, 74 / tall) * (near ? NEARER : 1), lift = near ? -7 : back ? 3 : -down;
+    const f = at.caught || this.changing.length ? undefined : this.fighters[at.bank], weak = f && f.max && f.hp / f.max <= LOW_HEALTH, pace = f?.asleep ? 1100 : weak ? 260 : 520;
     const breath = f?.hp === 0 ? 0 : Math.sin(now / pace + at.bank * 1.9), sway = f?.asleep || f?.hp === 0 ? 0 : Math.sin(now / (pace * 2.3) + at.bank) * 0.02;
     const lit = this.effects(full, colours.subarray(row, row + 16), figure, tint);
     this.show(lit);
     g.translate(at.x * SCALE, at.y * SCALE);
     g.transform((at.pd * 256) / det, (-at.pc * 256) / det, (-at.pb * 256) / det, (at.pa * 256) / det, 0, 0);
     g.scale(at.flip ? -SCALE : SCALE, SCALE);
-    if (bottom - 32 >= feet - 2 && f?.hp !== 0) {
+    if (bottom - 32 >= feet - 2 && f?.hp !== 0 && (back || !this.hovering.some((x) => Math.abs(x - at.x) < 24))) {
       g.fillStyle = 'rgba(11, 18, 48, 0.34)';
       g.beginPath();
       g.ellipse(middle + 3, feet - 1 - lift, wide * size * 0.5, 4 + wide * 0.03, 0, 0, Math.PI * 2);
@@ -304,7 +351,7 @@ export class Battle {
       const s = (wram + SPRITES + n * SPRITE_SIZE) >> 1;
       if (((u16[s + 2] ?? 0) & 0x3ff) === at.tile && (u16[s + 2] ?? 0) >> 12 === at.bank) candidates.unshift(u16[s + 0x32 / 2] ?? 0);
     }
-    for (const species of candidates) {
+    for (const species of [...this.changing, ...candidates]) {
       if (species < 1 || species > LAST_SPECIES) continue;
       for (const shiny of [false, true]) {
         const paint = this.paint(u8, rom, species, shiny);
@@ -361,10 +408,10 @@ export class Battle {
   private drawDanger(g: CanvasRenderingContext2D, now: number): void {
     const ours = this.fighters[0];
     if (!ours?.max || !ours.hp || ours.hp / ours.max > LOW_HEALTH) return;
-    const glow = g.createRadialGradient(480, 260, 260, 480, 260, 620);
+    const glow = g.createRadialGradient(480, 260, 260, 480, 260, 620 + room.left);
     glow.addColorStop(0, 'rgba(210, 20, 40, 0)');
     glow.addColorStop(1, `rgba(210, 20, 40, ${0.28 + Math.sin(now / 260) * 0.12})`);
     g.fillStyle = glow;
-    g.fillRect(0, 0, W * SCALE, 112 * SCALE);
+    g.fillRect(-room.left, 0, W * SCALE + room.left + room.right, 112 * SCALE);
   }
 }

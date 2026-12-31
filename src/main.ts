@@ -4,17 +4,18 @@ import type { mGBAEmulator } from '@thenick775/mgba-wasm';
 import { Black } from './black';
 import { Bout, type Reply } from './bout';
 import { DepthView } from './depth';
-import type { Diorama } from './diorama';
 import { Online } from './online';
 import { letter } from './letters';
-import { careful, choices, when } from './settings';
+import { PauseMenu } from './menu';
+import { careful, when } from './settings';
 import { Steady } from './steady';
 import { type Look, loadLook, saveLook, supportsHero } from './hero';
 import { Loading } from './loading';
 import { identify, readRom } from './rom';
 import { claimTab, lastGame, shelve } from './shelf';
+import { type Press, taps } from './taps';
 import { TouchPad } from './touch';
-import { keep, keepFile, recall, restore } from './vault';
+import { erase, keep, keepFile, recall, restore } from './vault';
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
@@ -24,7 +25,6 @@ const $ = <T extends HTMLElement>(id: string): T => {
 const canvas = $<HTMLCanvasElement>('screen');
 const picker = $<HTMLInputElement>('rom');
 const status = $('status');
-const speed = $<HTMLSelectElement>('speed');
 const pause = $<HTMLButtonElement>('pause');
 const slots = $('slots');
 const page = document.body.dataset;
@@ -54,10 +54,10 @@ const PAD: readonly (readonly [number, Button])[] = [
 
 // The view looks for the game twice, because its memory can still move while a save opens. The cover stays up for both.
 const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200, AFTER_SAVE_MS = 1500, JOIN_MS = 60_000, ENTER_MS = 60_000, PLACED_MS = 400, SETTLE_MS = 6000, MOST_TRIES = 4, ALIVE_BEATS = 4, QUIT_MS = 3000, SURE_MS = 20_000;
-/** Emerald time: one clock for everyone online, two hours ahead of UTC, wherever they are and whatever their Time setting says. */
+/** Online runs on South African time for everyone, wherever they are. It is two hours ahead of UTC all year. */
 const SHARED_ZONE = 2;
 /** How much faster the game runs while it is only getting somewhere behind the loading screen. */
-const HURRY = 8;
+const HURRY = 8, NORMAL = 1;
 
 let gba: mGBAEmulator | null = null;
 let running = false;
@@ -72,17 +72,17 @@ let restart: (() => Promise<void>) | null = null;
 let goThere: (() => Promise<void>) | null = null;
 let cartridge: Uint8Array | null = null;
 const look: Look = loadLook();
-const lookChoice = document.getElementById('look') as HTMLSelectElement;
 const view = $<HTMLCanvasElement>('view');
 const black = new Black();
 const camera = new DepthView(view, black, look);
 camera.aloud = say;
-const loading = new Loading($('loading'), black, () => {
+const loading = new Loading($('loading'), () => {
   // Once the game runs, the view decides when to give up looking for it.
   if (startedAt !== Infinity) return;
   opening = false;
   say('This is taking too long. Reload the page to try again.', true);
 });
+const trip = { clock: sharedTime };
 const artReady = black.load();
 const fromKeys = new Set<Button>(), fromPad = new Set<Button>(), down = new Set<Button>();
 const touch = new TouchPad($('pad'), () => applyInput());
@@ -136,6 +136,9 @@ function listen(m: mGBAEmulator): void {
 
 async function boot(): Promise<mGBAEmulator> {
   if (gba) return gba;
+  // The colours beside the game's picture are copied from it, so the picture has to outlive the moment it is drawn.
+  const context = canvas.getContext.bind(canvas) as (kind: string, options?: object) => RenderingContext | null;
+  canvas.getContext = ((kind: string, options?: object) => context(kind, { ...options, preserveDrawingBuffer: true })) as typeof canvas.getContext;
   if (!crossOriginIsolated) throw new Error('The emulator needs an isolated page. Start it with npm run dev.');
   const url = new URL('/emulator/mgba.wrapper.js', location.href).href;
   const { default: create } = (await import(/* @vite-ignore */ url)) as { default: typeof mGBA };
@@ -158,7 +161,9 @@ async function boot(): Promise<mGBAEmulator> {
   return m;
 }
 
-const wanted = (b: Button) => fromKeys.has(b) || fromPad.has(b) || touch.held.has(b);
+/** True while a finger rests on the game's words, which hurries them along as holding A does. */
+let resting = false;
+const wanted = (b: Button) => fromKeys.has(b) || fromPad.has(b) || touch.held.has(b) || (b === 'A' && resting) || (b === 'B' && touch.far && camera.afoot);
 /** Buttons still held from before a screen changed. They count again once they have been let go. */
 const stale = new Set<Button>();
 const chosen = new Set<Button>();
@@ -195,11 +200,11 @@ function applyInput(): void {
 let tapping = false;
 /** A choice tapped while the last press was still finishing. It waits its turn instead of being lost. */
 let early: (() => void) | null = null;
-function tap(b: Button, then?: () => void): void {
+function tap(b: Button, then?: () => void, quick = false): void {
   if (tapping) return;
   tapping = true;
   gba?.buttonPress(b);
-  setTimeout(() => { gba?.buttonUnpress(b); setTimeout(() => { tapping = false; then?.(); const next = early; early = null; next?.(); }, 90); }, 70);
+  setTimeout(() => { gba?.buttonUnpress(b); setTimeout(() => { tapping = false; then?.(); const next = early; early = null; next?.(); }, quick ? 40 : 90); }, quick ? 45 : 70);
 }
 
 const bout = new Bout($('bout'), answer);
@@ -248,8 +253,7 @@ function askStart(): void {
   const { start: menu } = camera, now = running && emerald && world === 'alone' ? camera.menu() : null;
   if (menu.open !== (now !== null)) {
     letGo();
-    titleArt = look.art;
-    if (now) menu.begin(now, gba?.getAutoSaveState() != null, 'touch' in page); else menu.end();
+    if (now) menu.begin(now, gba?.getAutoSaveState() != null); else menu.end();
     applyInput();
   }
   const { choice } = menu;
@@ -261,7 +265,7 @@ function askStart(): void {
     if (gba?.loadAutoSaveState()) { unsaved = false; return; }
     if (now.kind) { menu.choice = 0; return; }
     menu.choice = null;
-    say('That place could not be opened. Try a save slot in Settings.', true);
+    say('That place could not be opened. Try a save in Settings.', true);
     return;
   }
   if (now.item !== choice) { tap(now.item < choice ? 'Down' : 'Up'); return; }
@@ -295,8 +299,8 @@ function goOnline(): void {
   if (!cartridge || joining) return;
   joining = true;
   say('');
-  loading.show(cartridge);
-  loading.step('Online', 0.35);
+  loading.show(cartridge, trip);
+  loading.step('Signing in to Game Center', 0.35);
   joinTimer = window.setTimeout(() => { leaveOnline(); say('Game Center did not answer. Check your internet and try again.'); }, JOIN_MS);
   // Signing in to Apple can take a while, and that is the player's time.
   online.signingIn = () => clearTimeout(joinTimer);
@@ -329,7 +333,7 @@ function enter(now: number): void {
     lost = true;
     return;
   }
-  loading.step('Online', Math.min(0.95, 0.5 + waited / (ENTER_MS * 2)));
+  loading.step('Opening your story', Math.min(0.95, 0.5 + waited / (ENTER_MS * 2)));
   const menu = camera.menu();
   if (menu && !menu.kind && lost && !startOver) {
     startOver = true;
@@ -378,14 +382,14 @@ function goBack(why: string): void {
   void restart?.().then(() => say(why, true)).catch(report);
 }
 
-const greet = () => camera.tell(rescue ? 'Your last spot could not be opened, so you are back where you last came online.' : lost ? 'Your last spot could not be opened, so this is your last save from the START menu.' : `You are online. It is ${emeraldTime()} Emerald time.`);
+const greet = () => { if (rescue || lost) camera.tell(rescue ? 'Your last spot could not be opened, so you are back where you last came online.' : 'Your last spot could not be opened, so this is your last save from the START menu.'); };
 
 function arrive(): void {
   // A story that already has its Pokemon came from the player's own save.
   if (!camera.opening && !camera.arriving) { home = true; greet(); }
   entering = null;
-  gba?.setFastForwardMultiplier(Number(speed.value));
-  loading.step('Online', 1);
+  gba?.setFastForwardMultiplier(NORMAL);
+  loading.step('Ready', 1);
   loading.leave();
 }
 
@@ -419,7 +423,7 @@ function askStarter(): void {
   }
   settling = null;
   hurrying = false;
-  gba?.setFastForwardMultiplier(Number(speed.value));
+  gba?.setFastForwardMultiplier(NORMAL);
   letGo();
   starter.end();
   // Closing the game right after choosing must not lose the choice.
@@ -431,7 +435,7 @@ function askStarter(): void {
   applyInput();
 }
 
-function emeraldTime(): string { return new Date(Date.now() + SHARED_ZONE * 3_600_000).toISOString().slice(11, 16); }
+function sharedTime(): string { return new Date(Date.now() + SHARED_ZONE * 3_600_000).toISOString().slice(11, 16); }
 
 /** Whether CONTINUE would bring the player back to this spot. */
 function safe(): boolean { return !unsaved && (keeping || !camera.travelling); }
@@ -446,9 +450,6 @@ function leaveOnline(): void {
 
 /** Set while a new story is choosing its character, until that story starts and can remember it. */
 let fresh = false;
-/** Set when the look was changed on the title screen. */
-let relook = false;
-let titleArt: Look['art'] | null = null;
 
 /** Every story keeps its own character. Playing another one must not change who the first belongs to. */
 const steady = new Steady();
@@ -457,10 +458,10 @@ function dress(): void {
   if (camera.start.open) { fresh = false; return; }
   const story = camera.story();
   if (!steady.holds(story ? `${story.slot}/${story.art}` : '', performance.now(), camera.travelling ? 150 : 1000) || !story) return;
-  const own = fresh || relook;
+  const own = fresh;
   if (black.ready && (own || !story.art)) camera.markArt(look.art);
   const art = !black.ready ? 'game' : own ? look.art : story.art ?? look.art;
-  fresh = relook = false;
+  fresh = false;
   if (look.slot !== story.slot || look.art !== art) wear({ art, slot: story.slot });
 }
 
@@ -468,19 +469,12 @@ function wear(next: Look): void {
   Object.assign(look, next);
   saveLook(look);
   if (black.ready) void store('hero.json', JSON.stringify(look));
-  showLook();
-}
-
-function showLook(): void {
-  if (lookChoice.value === look.art) return;
-  lookChoice.value = look.art;
-  lookChoice.dispatchEvent(new Event('change'));
 }
 
 /** Runs our own character screen while the game asks boy or girl, and gives the game its answer. */
 function askWho(): void {
   const { chooser } = camera, gender = running && emerald ? camera.choosing() : null, asked = camera.on ? gender : null;
-  if (gender) { fresh = true; relook = false; }
+  if (gender) fresh = true;
   if (gender && !asked && look.slot !== gender) wear({ ...look, slot: gender });
   chooser.fingers = 'touch' in page && !('controller' in page);
   if (chooser.open !== (asked !== null)) {
@@ -555,9 +549,9 @@ async function carryOn(): Promise<void> {
 
 async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean, where: typeof world = 'alone'): Promise<void> {
   const away = where === 'online';
-  loading.step(away ? 'Online' : 'Starting up', 0.3);
+  loading.step(away ? 'Opening your story' : 'Starting up', 0.3);
   cartridge = supportsHero(rom) ? rom : null;
-  loading.show(away ? cartridge : null);
+  loading.show(away ? cartridge : null, trip);
   entering = null;
   if (!away) leaveOnline();
   // The game before this one keeps going until the new one loads, and must not be saved over the player's place.
@@ -566,7 +560,7 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean, where: typeo
   world = where;
   const info = await identify(rom);
   const m = await boot();
-  loading.step(away ? 'Online' : 'Finding your saves', away ? 0.4 : 0.5);
+  loading.step(away ? 'Opening your story' : 'Finding your saves', away ? 0.4 : 0.5);
   if (resume) {
     missed = await restore(m);
     // The browser can come back with an old copy after a crash. The file is written on every change, so it wins.
@@ -574,11 +568,10 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean, where: typeo
     if (kept) { localStorage.setItem('hero-4', await kept.text()); Object.assign(look, loadLook()); }
   }
   if (!away) loading.step('Unpacking the artwork', 0.7);
-  await artReady;
+  await Promise.all([artReady, worldReady]);
   if (!black.ready) { missing ||= Boolean(app) || look.art === 'black'; look.art = 'game'; }
-  showLook();
   emerald = info.code === 'BPEE' && supportsHero(rom);
-  if (emerald && !lettered) { lettered = true; letter($('sheet'), rom); letter($('options'), rom); letter($('bout'), rom); }
+  if (emerald && !lettered) { lettered = true; letter($('sheet'), rom); letter($('options'), rom); letter($('bout'), rom); letter($('menu'), rom); }
   const own = `${info.code || 'GAME'}-${info.sha1.slice(0, 8)}`, name = `${own}${away ? '-online' : ''}.gba`, other = `${own}${away ? '' : '-online'}.gba`;
   await new Promise<void>((done) => { m.uploadRom(new File([rom], name), done); });
   const { gamePath, savePath, autosave } = m.filePaths(), found = resume && !cartridge && m.FS.analyzePath(`${autosave}/${name.replace('.gba', '_auto.ss')}`).exists;
@@ -604,7 +597,7 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean, where: typeo
   camera.reset();
   setTimeout(() => camera.reset(), LOOK_AGAIN);
   pause.textContent = 'Pause';
-  m.setFastForwardMultiplier(entering === 'new' ? HURRY : Number(speed.value));
+  m.setFastForwardMultiplier(entering === 'new' ? HURRY : NORMAL);
   for (const el of document.querySelectorAll<HTMLButtonElement>('.needs-game')) el.disabled = false;
   showSlots();
   $('details').textContent = `${info.label}. Code ${info.code}, revision ${info.revision}, SHA-1 ${info.sha1}${info.headerOk ? '' : ', header checksum is wrong'}`;
@@ -637,7 +630,7 @@ addEventListener('keydown', (e) => {
   if (b) { e.preventDefault(); fromKeys.add(b); applyInput(); }
 });
 addEventListener('keyup', (e) => {
-  if (e.code === 'Space') gba?.setFastForwardMultiplier(Number(speed.value));
+  if (e.code === 'Space') gba?.setFastForwardMultiplier(NORMAL);
   const b = KEYS[e.code];
   if (b) { fromKeys.delete(b); applyInput(); }
 });
@@ -645,10 +638,9 @@ addEventListener('blur', () => {
   fromKeys.clear();
   touch.clear();
   applyInput();
-  gba?.setFastForwardMultiplier(Number(speed.value));
+  gba?.setFastForwardMultiplier(NORMAL);
 });
 
-speed.addEventListener('change', () => { gba?.setFastForwardMultiplier(Number(speed.value)); canvas.focus(); });
 pause.addEventListener('click', () => {
   if (!gba) return;
   paused = !paused;
@@ -712,11 +704,84 @@ $('download').addEventListener('click', () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
+const asked = () => { const { chooser, start: menu, starter } = camera; return chooser.open ? chooser : starter.open ? starter : menu.open ? menu : null; };
+const WAYS: readonly Press[] = ['Up', 'Down', 'Left', 'Right'], DRAG = 34, LINGER = 260, MOST_STEPS = 120, LANDS = 24;
+/** Only the latest tap is followed. */
+let aim = 0;
+/** Presses the game's own cursor along to whatever was tapped, then chooses it. It waits to see each press land, so it can never run past or choose the wrong line. */
+function reach(key: string, steps = 0, stuck = 0, mine = ++aim): void {
+  if (mine !== aim) return;
+  const spot = taps.find(key), { mark } = taps;
+  if (!spot || loading.up || steps > MOST_STEPS) return;
+  if (spot.careful && steps && spot.next === 'A') return;
+  if (!WAYS.includes(spot.next)) { tap(spot.next); return; }
+  if (stuck && spot.or) { reach(spot.or, 0, 0, mine); return; }
+  // A game that will not move its cursor may be showing words first. Without words, choosing now would choose the wrong line.
+  if (stuck > 1) { if (taps.find('words')) tap('A'); return; }
+  const landed = (waited: number): void => {
+    const moved = taps.mark !== mark;
+    if (!moved && waited < LANDS) requestAnimationFrame(() => landed(waited + 1)); else reach(key, steps + 1, moved ? 0 : stuck + 1, mine);
+  };
+  tap(spot.next, () => requestAnimationFrame(() => landed(0)), true);
+}
+let finger: { id: number; x: number; y: number; moved: boolean; timer: number } | null = null;
+const spotOf = (e: PointerEvent): [number, number] => { const shown = view.hidden ? canvas : view, box = shown.getBoundingClientRect(), shape = shown.width / shown.height, w = Math.min(box.width, box.height * shape), h = w / shape; return [(e.clientX - box.left - (box.width - w) / 2) / w, (e.clientY - box.top - (box.height - h) / 2) / h]; };
+function endFinger(): void {
+  if (!finger) return;
+  clearTimeout(finger.timer);
+  finger = null;
+  if (resting) { resting = false; applyInput(); }
+}
 $('stage').addEventListener('pointerdown', (e) => {
-  const box = view.getBoundingClientRect();
-  const { chooser, start: menu, starter } = camera, asking = chooser.open ? chooser : starter.open ? starter : menu.open ? menu : null;
-  if (asking && !loading.up) asking.touch((e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height);
+  if (loading.up || !running || page.sheet || e.button > 0 || (e.target as Element).closest('button, #menu')) return;
+  const asking = asked();
+  if (asking) { const [x, y] = camera.dot(...spotOf(e)); if ('fingers' in asking) asking.touch(x / 960, y / 640); else asking.touch(x, y); return; }
+  if (page.explore || (page.bout && page.bout !== 'pad') || finger || !emerald) return;
+  finger = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, timer: window.setTimeout(() => { if (finger && !finger.moved && !taps.choosing) { resting = true; applyInput(); } }, LINGER) };
 });
+addEventListener('pointermove', (e) => {
+  if (!finger || finger.id !== e.pointerId || resting) return;
+  const dx = e.clientX - finger.x, dy = e.clientY - finger.y, across = Math.abs(dx) > Math.abs(dy);
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < DRAG) return;
+  Object.assign(finger, { x: e.clientX, y: e.clientY, moved: true });
+  // A list follows the finger, as lists do. Anything else moves the way the finger goes.
+  const ahead = (across ? dx : dy) > 0 !== taps.choosing;
+  tap(across ? ahead ? 'Right' : 'Left' : ahead ? 'Down' : 'Up', undefined, true);
+});
+addEventListener('pointerup', (e) => {
+  if (finger?.id !== e.pointerId) return;
+  const chose = !finger.moved && !resting;
+  endFinger();
+  if (!chose) return;
+  const [x, y] = spotOf(e), [px, py] = camera.dot(x, y), spot = taps.at(px + taps.from, py);
+  if (spot) reach(spot.key); else if (!taps.choosing) tap('A');
+});
+addEventListener('pointercancel', (e) => { if (finger?.id === e.pointerId) endFinger(); });
+$('back').addEventListener('click', () => tap('B'));
+void artReady.then(() => $('back').replaceChildren(black.sign('back')));
+
+const pauseMenu = new PauseMenu($('menu'), black, (row) => {
+  if (loading.up || page.sheet || tapping) return;
+  if (row < 0) { tap('B'); return; }
+  camera.pointMenu(row);
+  if (camera.quitting) quitAt = performance.now();
+  tap('A');
+});
+/** The cross and buttons belong to walking about. Everywhere else the picture itself is what you touch. */
+let left = 0;
+function askHands(now: number): void {
+  const walking = running && !asked() && (!emerald || camera.bare || !sideways.matches || (camera.free && !camera.resting));
+  if (walking) left = now;
+  // Doors and short scenes take a moment. The buttons stay for that long so they do not blink.
+  const explore = walking || (now - left < 220 && !asked() && !camera.resting && !camera.talking);
+  if (explore) page.explore = 'true'; else delete page.explore;
+  if (camera.bare) page.bare = 'true'; else delete page.bare;
+  if (explore) endFinger();
+  const rest = running && emerald && !loading.up ? camera.rest() : null;
+  pauseMenu.show(rest);
+  $('back').hidden = !(page.touch && running && emerald && !explore && !rest && !loading.up && !page.sheet && !asked() && camera.menus && (!page.bout || page.bout === 'pad'));
+}
+
 /** Two fingers on the picture itself, or the wheel on a Mac, bring the solid world nearer. Fingers on the buttons never count. */
 const pinch = new Map<number, [number, number]>();
 const spread = () => { const [a, b] = [...pinch.values()]; return a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : 0; };
@@ -761,10 +826,6 @@ document.addEventListener('visibilitychange', () => {
 $('loading').addEventListener('click', () => { if (joining) leaveOnline(); else if (entering && !opening) { entering = null; void restart?.().catch(report); } });
 $('full').hidden = !document.fullscreenEnabled;
 $('full').addEventListener('click', () => { $('play').requestFullscreen().catch(() => say('Full screen is not available here.')); canvas.focus(); });
-$<HTMLSelectElement>('filter').addEventListener('change', (e) => {
-  $('stage').dataset.filter = (e.currentTarget as HTMLSelectElement).value;
-  canvas.focus();
-});
 pollPad();
 
 careful($<HTMLButtonElement>('title'), () => (safe() ? 'Leave this spot?' : 'Lose what is not saved?'), () => true, () => void backToTitle().catch(report));
@@ -785,73 +846,63 @@ async function backToTitle(): Promise<void> {
   await restart?.();
 }
 
-const viewChoice = $<HTMLSelectElement>('camera'), scene = $<HTMLCanvasElement>('scene');
-let diorama: Promise<Diorama> | null = null;
-/** Marks that HD is being tried. If the phone runs out of memory and ends the game, the mark is still there and the next start is in normal 3D. */
-const TRYING = 'hd-trying', PROVEN = 1200;
-let proven = 0, hdNews = '';
-/** The solid world is only fetched when it is first asked for, so everyone else's game opens as fast as before. */
-async function showView(): Promise<void> {
-  const v = viewChoice.value, hd = v === 'hd';
-  camera.on = v !== 'classic';
-  camera.solid3d = v === '3d' || hd;
-  localStorage.setItem('view', hd ? 'hd' : '');
-  if (!hd) { camera.diorama = null; localStorage.removeItem(TRYING); proven = 0; return; }
-  if (!diorama) localStorage.setItem(TRYING, '1');
-  try {
-    diorama ??= import('./diorama').then((m) => m.Diorama.open(scene));
-    const made = await diorama, near = Number(localStorage.getItem('near'));
-    if (near >= 0.9 && near <= 2.2) made.zoom = near;
-    if (viewChoice.value === 'hd') camera.diorama = made;
-  } catch { leaveHd(); }
+careful($<HTMLButtonElement>('forget'), 'Delete it for good?', () => true, () => void forgetOnline().catch(report));
+/** Deletes the online story and nothing else. The next visit asks for a new trainer and a new starter. */
+async function forgetOnline(): Promise<void> {
+  if (!gba || world === 'online') return;
+  const gone = await erase(gba, (name) => name.includes('online'));
+  say(gone ? 'Your online story is deleted. Choose ONLINE to begin a new one.' : 'It could not be deleted. Try again.');
 }
-function leaveHd(): void {
-  diorama = null;
-  camera.diorama = null;
-  localStorage.removeItem(TRYING);
-  if (viewChoice.value !== 'hd') return;
-  viewChoice.value = '3d';
-  viewChoice.dispatchEvent(new Event('change'));
-  hdNews = 'The HD test could not run on this device, so you have the normal 3D view.';
+
+const scene = $<HTMLCanvasElement>('scene');
+/** Marks that the solid world is starting. If the phone runs out of memory and ends the game, the mark is still there and the next start is lighter. */
+const TRYING = 'hd-trying', PROVEN = 1200, LIGHTER = 3;
+let proven = 0;
+async function buildWorld(): Promise<void> {
+  const careful = localStorage.getItem(TRYING) !== null;
+  localStorage.setItem(TRYING, '1');
+  const made = await import('./diorama').then((m) => m.Diorama.open(scene)), near = Number(localStorage.getItem('near'));
+  if (near >= 0.9 && near <= 2.2) made.zoom = near;
+  if (careful) made.setQuality(LIGHTER);
+  camera.diorama = made;
 }
-function watchHd(): void {
-  if (hdNews && camera.travelling && !loading.up) { camera.tell(hdNews); hdNews = ''; }
-  if (camera.diorama?.failed) { leaveHd(); return; }
+function watchWorld(): void {
   if (!camera.solid || proven > PROVEN) return;
-  if (!proven) localStorage.setItem(TRYING, '1');
   if (++proven > PROVEN) localStorage.removeItem(TRYING);
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden) { localStorage.removeItem(TRYING); if (proven <= PROVEN) proven = 0; } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) localStorage.removeItem(TRYING); });
 addEventListener('pagehide', () => localStorage.removeItem(TRYING));
-if (localStorage.getItem(TRYING)) {
-  for (const key of [TRYING, 'view', 'setting-camera']) localStorage.removeItem(key);
-  hdNews = 'The HD test stopped last time, so you are back in normal 3D.';
+const worldReady = buildWorld().catch((e: unknown) => { console.error(e); localStorage.removeItem(TRYING); });
+
+/** Fills the space beside the game's own picture with its colours, so no screen has black bars. */
+const around = $<HTMLCanvasElement>('around');
+let shaded = 0;
+function spreadColours(now: number): void {
+  if (!view.hidden || now - shaded < 50) return;
+  shaded = now;
+  const g = around.getContext('2d');
+  const { clientWidth: w, clientHeight: h } = around, wide = Math.max(240, Math.round((160 * w) / Math.max(1, h))), side = Math.min(120, (wide - 240) / 2);
+  if (!g || side < 1) return;
+  if (around.width !== wide) around.width = wide;
+  // Each side is the picture's own edge seen in a mirror, so grass runs on into grass and white into white.
+  const { width, height } = canvas, part = (side / 240) * width * 0.4;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.drawImage(canvas, side, 0, 240, 160);
+  for (const [turn, from] of [[side, 0], [wide, width - part]] as const) { g.setTransform(-1, 0, 0, 1, turn, 0); g.drawImage(canvas, from, 0, part, height, 0, 0, side, 160); }
 }
-viewChoice.addEventListener('change', () => { void showView(); canvas.focus(); });
-if (localStorage.getItem('view') === 'hd') { viewChoice.value = 'hd'; void showView(); }
-$<HTMLSelectElement>('time').addEventListener('change', (e) => {
-  const v = (e.currentTarget as HTMLSelectElement).value;
-  camera.sky.hour = v === 'auto' ? 'auto' : Number(v);
-  canvas.focus();
-});
-choices(speed, 'Speed', false);
-lookChoice.value = look.art;
-choices(lookChoice, 'Look', false);
-lookChoice.addEventListener('change', () => {
-  const art = lookChoice.value === 'black' ? 'black' : 'game';
-  if (art === look.art) return;
-  if (!black.ready) { say('The new artwork could not be opened.'); showLook(); return; }
-  // On the title screen no story is open yet, so the next one to open takes it.
-  if (camera.story()) camera.markArt(art); else relook = art !== titleArt;
-  wear({ ...look, art });
-});
-for (const [id, name] of [['camera', 'View'], ['time', 'Time of day'], ['filter', 'Picture']] as const) choices($<HTMLSelectElement>(id), name);
+camera.original = canvas;
+const fitView = () => { const { clientWidth: w, clientHeight: h } = $('stage'); if (w && h) camera.fit(w / h); };
+new ResizeObserver(fitView).observe($('stage'));
+fitView();
 
 let lostAt = 0, found = true, startedAt = Infinity;
+/** One bad frame must not stop every one after it. */
 function drawView(): void {
+  requestAnimationFrame(drawView);
   view.hidden = !(running && camera.draw());
   scene.hidden = view.hidden || !camera.solid;
-  watchHd();
+  watchWorld();
+  spreadColours(performance.now());
   // The original picture sits underneath, so keep it covered until the 3D view has found the game.
   const searching = running && camera.searching;
   if (!searching && camera.travelling) opened = false;
@@ -866,6 +917,7 @@ function drawView(): void {
   // Restarting Emerald by its own buttons would show a title that belongs to neither story.
   if (world === 'online' && home && !entering && !opening && camera.titled) { home = false; void restart?.().catch(report); }
   askTurn();
+  askHands(performance.now());
   askStart();
   askWho();
   askStarter();
@@ -877,7 +929,6 @@ function drawView(): void {
   camera.friend = online.friend;
   camera.sky.shared = world === 'online' ? SHARED_ZONE : null;
   document.body.dataset.online = String(world === 'online');
-  requestAnimationFrame(drawView);
 }
 drawView();
 carryOn().catch(report);

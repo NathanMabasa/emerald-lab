@@ -45,9 +45,8 @@ export class Starter {
 
   /** A finger or click at a point of the picture, both from 0 to 1. */
   touch(x: number, y: number): void {
-    if (x < 0 || x > 1 || y < 0 || y > 1) return;
     if (this.part === 'looking') {
-      const n = Math.min(STARTERS.length - 1, Math.floor(x * STARTERS.length));
+      const n = Math.max(0, Math.min(STARTERS.length - 1, Math.floor(x * STARTERS.length)));
       if (n === this.at) this.press('A'); else this.at = n;
     } else if (this.part === 'asking') {
       const on = [true, false].find((yes) => { const b = this.button(yes); return x * WIDE >= b.x && x * WIDE <= b.x + b.w && y * TALL >= b.y && y * TALL <= b.y + b.h; });

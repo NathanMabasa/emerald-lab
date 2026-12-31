@@ -1,7 +1,8 @@
 import type { Black, Figure } from './black';
 import { Font } from './font';
 import { type Member, readParty } from './party';
-import { type BackgroundPixel, H, INK, FAINT, TALL, TYPE_COLOURS, TYPE_NAMES, W, WIDE, Windows, edge, slab, stage } from './windows';
+import { taps } from './taps';
+import { type BackgroundPixel, H, INK, FAINT, TYPE_COLOURS, TYPE_NAMES, W, Windows, edge, flood, room, slab, stage } from './windows';
 
 /** Draws the party screen over the game's own, which keeps running underneath and still owns the cursor and every choice. */
 export interface MenuMemory { u8: Uint8Array; wram: number; rom: number }
@@ -38,12 +39,13 @@ export class Roster {
     g.textBaseline = 'alphabetic';
     stage(g, star.egg ? '#7d7a68' : TYPE_COLOURS[star.types[0] ?? 0] ?? INK, SPLIT, FLOOR, now);
     this.showcase(g, m, star, now);
+    team.forEach((_, n) => taps.line(`member ${n}`, n, cursor, 420, 10 + n * STEP, 524 + room.list, ROW));
     team.forEach((member, n) => this.row(g, m, member, n, { chosen: n === cursor, carried: n === carried, double: layout === 1 }, pixel, passed, now));
     const choices = this.choices(pixel);
     if (choices !== 'none') this.button(g, m, 'CANCEL', choices === 'both' ? 582 : 560, cursor === CANCEL);
     if (choices === 'both') this.button(g, m, 'CONFIRM', 534, cursor === CONFIRM);
     this.windows.draw(g, pixel, 2, 14);
-    if (fade < 0.97) { g.fillStyle = `rgba(0, 0, 0, ${1 - fade})`; g.fillRect(0, 0, WIDE, TALL); }
+    if (fade < 0.97) { flood(g, `rgba(0, 0, 0, ${1 - fade})`); }
     g.restore();
     return true;
   }
@@ -85,7 +87,7 @@ export class Roster {
 
   private row(g: G, m: MenuMemory, member: Member, n: number, { chosen, carried, double }: { chosen: boolean; carried: boolean; double: boolean }, pixel: BackgroundPixel, passed: number, now: number): void {
     const out = (this.slide[n] = (this.slide[n] ?? 0) + ((chosen ? 1 : 0) - (this.slide[n] ?? 0)) * Math.min(1, passed / 70));
-    const x = 452 - out * 18 - n * 5, y = 10 + n * STEP, right = 944, dead = member.status === 'FNT', beat = dead ? 0 : Math.floor(now / (chosen ? 180 : 420)) % 2;
+    const x = 452 - out * 18 - n * 5, y = 10 + n * STEP, right = 944 + room.list, dead = member.status === 'FNT', beat = dead ? 0 : Math.floor(now / (chosen ? 180 : 420)) % 2;
     g.fillStyle = chosen ? '#f2f6fa' : dead ? '#3a2430' : '#25304a';
     slab(g, x, y, right - x, ROW);
     g.fillStyle = carried ? '#ffb545' : chosen ? '#4aa8ff' : dead ? '#b3303d' : TYPE_COLOURS[member.types[0] ?? 0] ?? FAINT;
@@ -114,12 +116,12 @@ export class Roster {
     this.health.set(key, hp);
     const part = member.max ? hp / member.max : 0, text = `${Math.round(hp)}/${member.max}`;
     g.fillStyle = chosen ? '#c9d3e2' : '#111827';
-    g.fillRect(700, y + 20, 228, 12);
+    g.fillRect(700 + room.list, y + 20, 228, 12);
     g.fillStyle = part > 0.5 ? '#38b46a' : part > 0.2 ? '#e0a526' : '#dc4343';
-    g.fillRect(700, y + 20, Math.ceil((228 * part) / 2) * 2, 12);
+    g.fillRect(700 + room.list, y + 20, Math.ceil((228 * part) / 2) * 2, 12);
     g.fillStyle = 'rgba(255, 255, 255, 0.28)';
-    g.fillRect(700, y + 20, Math.ceil((228 * part) / 2) * 2, 4);
-    this.say(g, m, text, 928 - this.font.width(m.u8, m.rom, text) * 2, y + 40, 2, ink, under);
+    g.fillRect(700 + room.list, y + 20, Math.ceil((228 * part) / 2) * 2, 4);
+    this.say(g, m, text, 928 + room.list - this.font.width(m.u8, m.rom, text) * 2, y + 40, 2, ink, under);
   }
 
   /** The game swaps the health bar for words such as ABLE! when it asks who can use something. Shows those words. */
@@ -134,7 +136,7 @@ export class Roster {
     if (!marks.length) return false;
     const from = Math.min(...marks.map(([dx]) => dx)), wide = Math.max(...marks.map(([dx]) => dx)) + 1 - from, high = Math.min(...marks.map(([, dy]) => dy));
     g.fillStyle = ink;
-    for (const [dx, dy] of marks) g.fillRect(928 - (wide - dx + from) * 3, y + 24 + (dy - high) * 3, 3, 3);
+    for (const [dx, dy] of marks) g.fillRect(928 + room.list - (wide - dx + from) * 3, y + 24 + (dy - high) * 3, 3, 3);
     return true;
   }
 
@@ -146,10 +148,11 @@ export class Roster {
 
   private button(g: G, m: MenuMemory, label: string, y: number, chosen: boolean): void {
     g.fillStyle = chosen ? '#f2f6fa' : '#25304a';
-    slab(g, 760, y, 184, 40);
+    slab(g, 760 + room.list, y, 184, 40);
+    taps.add(label, 740 + room.list, y - 4, 220, 48, chosen ? 'A' : 'Down');
     g.fillStyle = chosen ? '#4aa8ff' : '#5a6883';
-    edge(g, 760, y, 8, 40);
-    this.say(g, m, label, 852 - this.font.width(m.u8, m.rom, label), y + 5, 2, chosen ? '#172036' : INK, chosen ? 'rgba(23, 32, 54, 0.18)' : undefined);
+    edge(g, 760 + room.list, y, 8, 40);
+    this.say(g, m, label, 852 + room.list - this.font.width(m.u8, m.rom, label), y + 5, 2, chosen ? '#172036' : INK, chosen ? 'rgba(23, 32, 54, 0.18)' : undefined);
   }
 
   private say(g: G, m: MenuMemory, text: string, x: number, y: number, size: number, colour: string, shadow?: string): number { return this.font.write(g, m.u8, m.rom, text, x, y, size, colour, shadow); }

@@ -15,27 +15,36 @@ button:disabled { opacity: 0.45; cursor: default; }
 #play { display: flex; position: relative; min-height: 0; background: var(--bg); }
 #loading { position: absolute; z-index: 5; inset: 0; overflow: hidden; background: #131a17; transition: opacity 0.45s; }
 #loading[data-leaving] { opacity: 0; pointer-events: none; }
-#loading canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+#loading > canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+/* The backdrop is out of focus and the runners are sharp, as in the world itself. */
+#loading > .far { inset: -8px; width: calc(100% + 16px); height: calc(100% + 16px); image-rendering: auto; filter: blur(2px) saturate(1.35) contrast(1.06); }
+#loading > .near { filter: saturate(1.2) contrast(1.05); }
+#loading:not([data-scene='true']) > :is(.signal, .leave) { display: none; }
+#loading > .leave { position: absolute; animation: speak 0.3s 5s backwards; z-index: 1; top: 14px; margin: 0; font-size: 14px; font-weight: 600; color: #fff; text-shadow: 0 1px 3px #000c; }
+#loading > .leave { left: calc(max(var(--left, 0px), 14px) + 6px); }
+#loading > .signal { inset: 12px calc(max(var(--right, 0px), 14px) + 6px) auto auto; z-index: 1; width: 32px; height: 32px; filter: drop-shadow(0 1px 1px #000a); }
 #loading .progress { position: absolute; left: 50%; bottom: calc(5% + env(safe-area-inset-bottom, 0px)); width: min(340px, 74%); translate: -50% 0; padding: 10px 14px 14px; border-radius: 10px; background: #131a17cc; }
-#loading[data-scene='true'] .progress { visibility: hidden; }
+#loading[data-scene='true'] .progress { z-index: 1; width: min(420px, 74%); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); padding: 0; border-radius: 0; background: none; color: #fff; text-shadow: 0 1px 3px #000c; }
+#loading[data-scene='true'] [role='progressbar'] { height: 10px; border: 2px solid #101216; border-radius: 5px; background: #000a; }
+#loading[data-scene='true'] i { background: linear-gradient(#8ff0b4, #2fae66); }
 /* Most starts take a blink, so the plain cover only speaks up when one does not. */
 #loading:not([data-scene='true']) .progress { animation: speak 0.3s 2s backwards; }
 @keyframes speak { from { opacity: 0; } }
 #loading .step { margin-bottom: 8px; font-weight: 600; text-align: center; }
+#loading[data-scene='true'] .step { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 #loading [role='progressbar'] { height: 8px; border-radius: 4px; background: #ffffff26; overflow: hidden; }
 #loading i { display: block; height: 100%; border-radius: 4px; background: var(--go); transform-origin: left; transform: scaleX(var(--done, 0)); transition: transform 0.4s ease-out; }
 #stage { flex: 1; min-width: 0; display: grid; place-items: center; position: relative; min-height: 0; background: #0a0e0c; container-type: size; }
 #screen { width: min(100cqw, 150cqh) !important; height: auto !important; aspect-ratio: 3 / 2; image-rendering: pixelated; background: #000; }
-#view { position: absolute; width: min(100cqw, 150cqh); aspect-ratio: 3 / 2; pointer-events: none; }
+#view { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+/* Screens the game draws itself get the same rich colour as ours, and their own colours fill the sides. */
+#screen { position: relative; filter: saturate(1.22) contrast(1.05); }
+#around { position: absolute; inset: 0; width: 100%; height: 100%; filter: blur(7px) saturate(1.22) contrast(1.05); pointer-events: none; }
+#stage[data-finding='true'] #around { visibility: hidden; }
 #scene { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #scene[hidden] { display: block !important; visibility: hidden; }
 #view[hidden] { display: none; }
 #stage[data-finding='true'] #screen { visibility: hidden; }
-#stage[data-filter='soft'] #screen { image-rendering: auto; }
-#stage[data-filter='lcd']::after {
-  content: ''; position: absolute; width: min(100cqw, 150cqh); aspect-ratio: 3 / 2; pointer-events: none;
-  background: repeating-linear-gradient(0deg, #0004 0 1px, transparent 1px calc(100% / 160)), repeating-linear-gradient(90deg, #0004 0 1px, transparent 1px calc(100% / 240));
-}
 
 /* Settings are drawn like the game's own menus: navy windows with a blue edge, square corners and a lit row with a pointer. */
 #sheet { --window: #1b2338; --edge: #4aa8ff; --lit: #2c4a75; gap: 18px 22px; align-items: stretch; color: #f2f6fa; }
@@ -56,15 +65,9 @@ body:not([data-online='true']) .shared, [data-online='true'] .alone { display: n
 #slots .load:not(:disabled) { background: var(--lit); }
 #sheet button[data-sure] { background: #a83a3a; }
 .more { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.line { display: flex; align-items: center; gap: 10px; }
-.line + .line { margin-top: 6px; }
-.line > span { flex: 0 0 62px; }
-.choices { flex: 1; min-width: 0; display: flex; background: #0002; }
-#sheet .choices button { position: relative; flex: 1 1 auto; min-width: 0; padding: 0 3px 0 12px; background: none; font-size: 14px; }
-#sheet .choices button:not([aria-pressed='true']) .lettered { opacity: 0.62; }
-#sheet .choices [aria-pressed='true'] { background: var(--lit); }
-.choices [aria-pressed='true']::before { content: ''; position: absolute; left: 3px; top: 50%; width: 7px; height: 14px; translate: 0 -50%; background: #f2f6fa; clip-path: polygon(0 0, 0 100%, 100% 50%); }
-:is(#slots, .choices) button { min-height: 36px; }
+body:not([data-app]) .app-only { display: none; }
+#sheet section p + .more { margin-top: 12px; }
+#slots button { min-height: 36px; }
 .lettered canvas { display: inline-block; vertical-align: middle; image-rendering: pixelated; margin-right: 5px; }
 .lettered canvas:last-child { margin-right: 0; }
 .words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -90,7 +93,7 @@ body:not([data-online='true']) .shared, [data-online='true'] .alone { display: n
 [data-touch][data-playing] #status { position: absolute; top: 100%; left: 50%; flex: none; width: max-content; max-width: calc(100% - 32px); translate: -50% 8px; padding: 8px 14px; border-radius: 8px; background: #131a17e6; opacity: 0; }
 [data-touch][data-playing] #status[data-stay] { opacity: 1; }
 /* Nothing sits over the game while it is played. This key comes with the START menu. */
-[data-touch][data-playing]:is([data-resting='true'], [data-sheet]) #options { display: grid; place-items: center; position: absolute; z-index: 4; top: calc(var(--top) + 8px); right: calc(var(--right) + 14px); height: 44px; min-height: 0; padding: 0 12px; border-radius: 0; background: #1b2338; color: #f2f6fa; border-top: 3px solid #4aa8ff; box-shadow: 4px 4px 0 #0007; }
+[data-touch][data-playing]:is([data-sheet], :not([data-online='true']):has(#menu:not([hidden]))) #options { display: grid; place-items: center; position: absolute; z-index: 4; top: calc(var(--top) + 8px); right: calc(var(--right) + 14px); height: 44px; min-height: 0; padding: 0 12px; border-radius: 0; background: #1b2338; color: #f2f6fa; border-top: 3px solid #4aa8ff; box-shadow: 4px 4px 0 #0007; }
 [data-touch][data-sheet] #options { right: calc(max(var(--right), 14px) + 8px); padding: 0 18px; }
 #options[data-sure] { background: #a83a3a; }
 body:not([data-sheet]) #options .done, [data-sheet] #options :is(.alone, .shared) { display: none; }
@@ -98,7 +101,7 @@ body:not([data-sheet]) #options .done, [data-sheet] #options :is(.alone, .shared
 [data-touch] #sheet { display: none; }
 [data-touch][data-sheet] #sheet { display: flex; position: absolute; z-index: 2; inset: 0; align-content: start; padding: calc(var(--top) + 60px) calc(max(var(--right), 14px) + 8px) calc(var(--bottom) + 14px) calc(max(var(--left), 14px) + 8px); overflow: auto; background: #070b14cc; user-select: text; -webkit-user-select: text; }
 [data-touch][data-sheet] #sheet .heading { display: block; position: absolute; top: calc(var(--top) + 18px); left: calc(max(var(--left), 14px) + 8px); font-size: 20px; }
-[data-touch] :is(#slots, .choices) button { min-height: 40px; }
+[data-touch] #slots button { min-height: 40px; }
 /* A phone keeps your place by itself and the game has its own SAVE, so slots made earlier can be opened but no new ones are made. */
 [data-touch]:not([data-app='mac']) #slots li[data-empty], [data-touch]:not([data-app='mac']) #slots button:not(.load), [data-touch]:not([data-app='mac']) h2:has(~ #slots):not(:has(~ #slots li:not([data-empty]))) { display: none; }
 [data-touch] #pause { display: none; }
@@ -145,7 +148,6 @@ body:not([data-sheet]) #options .done, [data-sheet] #options :is(.alone, .shared
   #pad :is(.steer, .act, .small button) { pointer-events: auto; }
   .steer, .act { bottom: 6%; }
   .steer { padding: 12px; }
-  [data-choosing='true']:not([data-controller]) #pad { visibility: hidden; }
   .small { position: static; translate: none; }
   #pad .small button { position: absolute; }
   #pad .small [data-zone='Select'] { left: 18px; top: 16px; }
@@ -207,7 +209,36 @@ body:not([data-sheet]) #options .done, [data-sheet] #options :is(.alone, .shared
 #bout small { display: block; opacity: 0.9; line-height: 1; }
 #bout b { line-height: 1; }
 [data-controller] #bout [data-here] { filter: brightness(1.35); }
-[data-touch][data-playing][data-bout]:not([data-bout='pad']):not([data-controller]) #pad { display: none; }
+/* The cross and buttons belong to walking about. A thumb already on them keeps its hold through a doorway. */
+#pad { transition: opacity 0.14s; }
+[data-touch]:not([data-explore]) #pad { opacity: 0; transition-duration: 0.08s; }
+[data-bare] #pad .small { visibility: hidden; }
+[data-touch]:not([data-explore]) #pad * { pointer-events: none !important; }
+#back { position: absolute; z-index: 2; left: calc(max(var(--left, 0px) * 0.35, 8px)); top: 4px; width: 60px; height: 60px; min-height: 0; padding: 0; background: none; border: 0; overflow: hidden; image-rendering: pixelated; }
+#back canvas { width: 96px; height: 64px; margin: -2px -18px; }
+#back:active { translate: 0 2px; filter: brightness(1.3); }
+
+/* The START menu, built from the paper, buttons and pictures of Pokemon Black's own. */
+#menu { position: absolute; z-index: 2; inset: 0; display: grid; grid-template: 44px minmax(0, 1fr) / minmax(200px, 0.6fr) 1fr; gap: 10px 20px; padding: 0 calc(max(var(--right, 0px), 14px) + 6px) 12px calc(max(var(--left, 0px), 14px) + 6px); color: #f2f6fa; animation: rise 0.16s ease-out;
+  background: linear-gradient(#1c1f26 0 40px, #46d27c 40px 44px, #0000 44px), linear-gradient(#5fe0a0d0, #1aa274e0), var(--paper) 0 0 / 32px, #fff; image-rendering: pixelated; }
+@keyframes rise { from { opacity: 0; } }
+#menu header { grid-column: 1 / -1; display: flex; flex-wrap: nowrap; align-items: center; gap: 12px; padding: 0 0 4px; position: static; min-height: 0; pointer-events: none; }
+#menu header b + b { margin-left: auto; }
+#menu header > canvas { width: 48px; height: 32px; }
+#menu ol { margin: 0; padding: 0; list-style: none; display: grid; grid-template-rows: repeat(6, minmax(0, 1fr)); gap: 5px; min-height: 0; }
+#menu li { position: relative; display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 0 8px; padding: 0 12px 7px 4px; background: linear-gradient(115deg, #101216 0 56px, #3a3c42 57px); border: 2px solid #101216; border-bottom-color: #d8d8d0; }
+#menu li > canvas { width: 42px; height: 42px; object-fit: contain; object-position: bottom; margin-top: -4px; }
+#menu li > i { position: absolute; left: 56px; right: 10px; bottom: 4px; height: 5px; background: #000a; }
+#menu li > i::after { content: ''; display: block; height: 100%; width: calc(var(--part) * 100%); background: #46d27c; }
+#menu li > i.low::after { background: #f1b62c; } #menu li > i.bad::after { background: #e8504a; }
+#menu .grid { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: minmax(0, 66px); align-content: start; gap: 8px 12px; min-height: 0; padding-bottom: 60px; }
+#menu button { position: relative; display: grid; grid-template-columns: 35% 1fr; align-items: center; min-height: 0; width: 100%; height: 100%; padding: 5px 8px 3px 0; border: 0; border-radius: 0; background: var(--button) 0 0 / 100% 100% no-repeat; }
+#menu button > canvas { width: 84px; height: 56px; justify-self: center; }
+#menu button:active { translate: 0 2px; filter: brightness(1.5); }
+#menu button:focus { outline: 0; }
+[data-controller] #menu [data-here] { outline: 3px solid #ffd84a; outline-offset: 1px; }
+#menu footer { position: absolute; right: calc(max(var(--right, 0px), 14px) + 6px); bottom: 12px; display: flex; gap: 12px; margin: 0; padding: 0; }
+#menu footer button { width: 138px; height: 46px; } #menu footer button > canvas { width: 60px; height: 40px; }
 
 [data-app] header .button, [data-app] :is(#download, #full, #details) { display: none; }
 [data-app='mac'] .keys { display: block; }

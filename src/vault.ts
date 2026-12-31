@@ -19,6 +19,17 @@ export function keepFile(m: mGBAEmulator, name: string): Promise<boolean> {
   return keep(name, m.FS.readFile(placeOf(m, name)) as Uint8Array);
 }
 
+/** Deletes saves here and in the folder. Returns false when the folder still has one. */
+export async function erase(m: mGBAEmulator, which: (name: string) => boolean): Promise<boolean> {
+  let names: string[];
+  try { names = (await (await fetch('/saves/', { headers: HEADERS })).json() as { name: string }[]).map((k) => k.name).filter(which); } catch { return false; }
+  for (const name of names) if (!(await fetch(`/saves/${name}`, { method: 'DELETE', headers: HEADERS }).catch(() => null))?.ok) return false;
+  const { autosave, savePath, saveStatePath } = m.filePaths();
+  for (const folder of new Set([autosave, savePath, saveStatePath])) for (const name of (m.FS.readdir(folder) as string[]).filter((n) => n !== '.' && n !== '..' && which(n))) m.FS.unlink(`${folder}/${name}`);
+  await m.FSSync();
+  return true;
+}
+
 /** The newer copy wins, whichever side it is on. Returns what could not be read, because that is not the same as having no save. */
 export async function restore(m: mGBAEmulator): Promise<string[]> {
   const missed: string[] = [];

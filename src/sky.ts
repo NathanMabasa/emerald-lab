@@ -1,7 +1,7 @@
 /** Time of day and weather for the depth view. Every change eases in, so nothing pops. */
-export type Weather = 'clear' | 'rain' | 'fog' | 'snow';
+export type Weather = 'clear' | 'rain' | 'fog' | 'snow' | 'ash' | 'sand' | 'sun' | 'cloud';
 /** The light plus how hard each kind of weather is falling, from 0 to 1. */
-export interface Air extends Light { calm: number; rain: number; fog: number; snow: number }
+export interface Air extends Light { calm: number; rain: number; fog: number; snow: number; ash: number; sand: number }
 export interface Light { tint: [number, number, number]; dark: number; shadow: number; sx: number; sy: number; lamp: number }
 
 // Hour, tint multiplied over the map, vignette strength, shadow strength, shadow offset in map pixels, lantern strength.
@@ -28,7 +28,11 @@ function lightAt(hour: number): Light {
 }
 const INDOORS: Light = { tint: [255, 246, 230], dark: 0.12, shadow: 0, sx: 0, sy: 0, lamp: 0 };
 const SPELL = 4 * 60_000;
-const FORECAST: Weather[] = ['clear', 'clear', 'rain', 'clear', 'fog', 'clear', 'clear', 'snow'];
+const FORECAST: Weather[] = ['clear', 'clear', 'cloud', 'clear', 'rain', 'clear', 'clear', 'fog'];
+/** The weather the story has given a place, by the game's own numbers. It always comes before ours, so a legendary storm or drought is felt everywhere it should be. */
+const STORY: Partial<Record<number, Weather>> = { 3: 'rain', 4: 'snow', 5: 'rain', 6: 'fog', 7: 'ash', 8: 'sand', 9: 'fog', 11: 'cloud', 12: 'sun', 13: 'rain', 15: 'rain' };
+const HARD = new Set([5, 13, 15]), KINDS = ['rain', 'fog', 'snow', 'ash', 'sand', 'cloud', 'sun'] as const;
+const DROUGHT: Light = { tint: [255, 238, 206], dark: 0.1, shadow: 0.42, sx: 3, sy: 4, lamp: 0 };
 
 export class Sky {
   hour: number | 'auto' = 'auto';
@@ -36,26 +40,41 @@ export class Sky {
   shared: number | null = null;
   weather: Weather | 'auto' = 'auto';
   private light: Light = INDOORS;
-  private readonly amount: Record<Exclude<Weather, 'clear'>, number> = { rain: 0, fog: 0, snow: 0 };
+  private current: Weather = 'clear';
+  private readonly amount: Record<Exclude<Weather, 'clear'>, number> = { rain: 0, fog: 0, snow: 0, ash: 0, sand: 0, cloud: 0, sun: 0 };
   private last = 0;
   private readonly drops = Array.from({ length: 170 }, () => ({ x: Math.random(), y: Math.random(), z: 0.5 + Math.random() * 0.5 }));
 
-  update(now: number, outdoors: boolean): Air {
-    const dt = Math.min(0.1, (now - this.last) / 1000), ease = 1 - Math.exp(-dt * 2.2), clock = new Date();
+  /** The hour people live by: South Africa's while playing together, this device's own otherwise. */
+  private time(): number {
+    const now = new Date();
+    return this.shared !== null ? (now.getUTCHours() + now.getUTCMinutes() / 60 + this.shared + 24) % 24 : this.hour === 'auto' ? now.getHours() + now.getMinutes() / 60 : this.hour;
+  }
+
+  get clock(): string { const t = this.time() + 1e-6; return `${String(Math.floor(t)).padStart(2, '0')}:${String(Math.floor((t % 1) * 60)).padStart(2, '0')}`; }
+
+  /** The weather, for a small picture of it. */
+  get sign(): string { const t = this.time(); return this.current === 'clear' ? t < 6 || t >= 19 ? 'moon' : 'sun' : this.current; }
+
+  /** `story` is the number of the weather the game itself has set here, or 0 to 2 for a fine day. */
+  update(now: number, outdoors: boolean, story = 0): Air {
+    const dt = Math.min(0.1, (now - this.last) / 1000), ease = 1 - Math.exp(-dt * 2.2);
     this.last = now;
-    const hour = this.shared !== null ? (clock.getUTCHours() + clock.getUTCMinutes() / 60 + this.shared + 24) % 24 : this.hour === 'auto' ? clock.getHours() + clock.getMinutes() / 60 : this.hour;
-    const target = outdoors ? lightAt(hour) : INDOORS;
+    const told = STORY[story], own = this.weather === 'auto' || this.shared !== null ? FORECAST[Math.floor(Date.now() / SPELL) % FORECAST.length] as Weather : this.weather;
+    this.current = !outdoors ? 'clear' : told ?? own;
+    const target = !outdoors ? INDOORS : this.current === 'sun' ? DROUGHT : lightAt(this.time());
     this.light = blend(this.light, target, ease);
-    const current = !outdoors ? 'clear' : this.weather === 'auto' || this.shared !== null ? FORECAST[Math.floor(Date.now() / SPELL) % FORECAST.length] : this.weather;
-    for (const k of ['rain', 'fog', 'snow'] as const) this.amount[k] += ((k === current ? 1 : 0) - this.amount[k]) * ease;
-    const overcast = Math.max(this.amount.rain, this.amount.fog, this.amount.snow * 0.6);
-    return { ...this.light, tint: this.light.tint.map((v, i) => v * mix(1, i === 2 ? 0.88 : 0.76, overcast)) as Light['tint'], shadow: this.light.shadow * (1 - overcast * 0.75), calm: 1 - overcast, ...this.amount };
+    for (const k of KINDS) this.amount[k] += ((k === this.current ? (k === 'rain' && HARD.has(story) ? 1.6 : 1) : 0) - this.amount[k]) * ease;
+    const { rain, fog, snow, ash, sand, cloud } = this.amount, overcast = Math.min(1, Math.max(rain, fog, snow * 0.6, ash * 0.7, sand * 0.55, cloud * 0.6));
+    return { ...this.light, tint: this.light.tint.map((v, i) => v * mix(1, i === 2 ? 0.88 - sand * 0.2 : 0.76 + sand * 0.14, overcast)) as Light['tint'], shadow: this.light.shadow * (1 - overcast * 0.75), calm: 1 - overcast, rain, fog, snow, ash, sand };
   }
 
   /** scrollX and scrollY keep the weather attached to the world while the hero walks. */
   draw(g: CanvasRenderingContext2D, now: number, scrollX: number, scrollY: number): void {
     const { width: w, height: h } = g.canvas, { rain, fog, snow } = this.amount, t = now / 1000;
     const wrap = (v: number, size: number) => ((v % size) + size) % size;
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
     if (rain > 0.02) {
       g.strokeStyle = `rgba(196, 216, 255, ${0.42 * rain})`;
       g.lineWidth = 2;
@@ -86,5 +105,6 @@ export class Sky {
         g.fillRect(x - r, y - r, r * 2, r * 2);
       }
     }
+    g.restore();
   }
 }
