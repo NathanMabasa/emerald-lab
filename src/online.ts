@@ -1,7 +1,7 @@
 import { Friend, type Place, readPlace } from './friend';
 
 /** Talks to the app, which connects both players through Apple's Game Center. */
-type News = { t: 'in' } | { t: 'asking' } | { t: 'out'; why: string } | { t: 'here' } | { t: 'left' } | { t: 'said'; text: string };
+type News = { t: 'in' } | { t: 'asking' } | { t: 'out'; why: string } | { t: 'trouble'; why: string } | { t: 'here' } | { t: 'left' } | { t: 'said'; text: string };
 type Ask = { do: 'join' | 'leave' } | { do: 'say'; text: string; sure: boolean };
 interface Bridge { postMessage: (ask: Ask) => void }
 declare global { interface Window { webkit?: { messageHandlers?: { online?: Bridge } }; emeraldOnline?: (news: News) => void } }
@@ -70,6 +70,7 @@ export class Online {
       this.on = this.together = false;
       this.friend = null;
     }
+    if (news.t === 'trouble' && this.on) this.tell(`Game Center cannot look for the other player: ${news.why} Still trying.`);
     if (news.t === 'here') { this.together = true; this.sentAt = -Infinity; }
     if (news.t === 'left') {
       if (this.greeted) this.tell(`${this.greeted} went offline.`);

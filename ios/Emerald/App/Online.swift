@@ -18,6 +18,12 @@ final class Online: NSObject, WKScriptMessageHandler {
     nonisolated private static let longest = 300, known = "friends", beat = 0.04
     nonisolated private let inbox = Inbox()
     private var agreed = false
+    private var question: UIAlertController?
+    /// When the other phone was last heard. A match can die without Apple saying so.
+    private var heard = Date.distantPast
+    private var spoke = false
+    private var watch: Task<Void, Never>?
+    nonisolated private static let joining = 25.0, silence = 20.0
     /// The port of the phone's own server, when the page comes from there.
     var port: Int?
 
@@ -50,7 +56,12 @@ final class Online: NSObject, WKScriptMessageHandler {
     /// Apple ends the connection while the app sleeps.
     func wake() {
         if let match, match.players.isEmpty { drop() }
-        if wanted, match == nil { look() }
+        guard wanted, match == nil else { return }
+        // A search that slept with the app may never answer, so it is started afresh.
+        search?.cancel()
+        search = nil
+        GKMatchmaker.shared().cancel()
+        look()
     }
 
     private func join() {
@@ -89,7 +100,7 @@ final class Online: NSObject, WKScriptMessageHandler {
     private func look() {
         guard wanted, match == nil, search == nil else { return }
         search = Task { [weak self] in
-            var wait = 2.0
+            var wait = 2.0, failed = 0
             while !Task.isCancelled {
                 let request = GKMatchRequest()
                 request.minPlayers = 2
@@ -100,10 +111,13 @@ final class Online: NSObject, WKScriptMessageHandler {
                     self.search = nil
                     self.match = found
                     found.delegate = self
+                    self.guardMatch(found)
                     self.started(found)
                     return
                 } catch {
                     guard let self, !Task.isCancelled else { return }
+                    failed += 1
+                    if failed == 3 { self.tell(["t": "trouble", "why": error.localizedDescription]) }
                     self.log.notice("looking again: \(error.localizedDescription, privacy: .public)")
                 }
                 try? await Task.sleep(for: .seconds(wait))
@@ -112,22 +126,44 @@ final class Online: NSObject, WKScriptMessageHandler {
         }
     }
 
+    /// Gives up on a match that never fills or has gone silent, and looks for the other player again.
+    private func guardMatch(_ found: GKMatch) {
+        heard = .now
+        watch?.cancel()
+        watch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled, self.match === found else { return }
+                let quiet = Date.now.timeIntervalSince(self.heard), full = found.expectedPlayerCount == 0 && !found.players.isEmpty
+                // Choosing a name or answering the question sends nothing, so silence only counts once they have spoken.
+                guard (!full && quiet > Self.joining) || (full && self.spoke && quiet > Self.silence) else { continue }
+                self.drop()
+                self.look()
+                return
+            }
+        }
+    }
+
     private func started(_ found: GKMatch) {
-        guard found.expectedPlayerCount == 0, let friend = found.players.first else { return }
+        guard !agreed, question == nil, found.expectedPlayerCount == 0, let friend = found.players.first else { return }
         GKMatchmaker.shared().finishMatchmaking(for: found)
         let friends = UserDefaults.standard.stringArray(forKey: Self.known) ?? []
         if friends.contains(friend.teamPlayerID) { return welcome() }
-        let question = UIAlertController(title: "Play with \(friend.displayName)?", message: "They will see your trainer name and where you are in the game. You are only asked once.", preferredStyle: .alert)
-        question.addAction(UIAlertAction(title: "Not now", style: .cancel) { [weak self] _ in
+        let ask = UIAlertController(title: "Play with \(friend.displayName)?", message: "They will see your trainer name and where you are in the game. You are only asked once.", preferredStyle: .alert)
+        ask.addAction(UIAlertAction(title: "Not now", style: .cancel) { [weak self] _ in
             guard let self, self.match === found else { return }
+            self.question = nil
             self.stopLooking()
             self.drop()
         })
-        question.addAction(UIAlertAction(title: "Play together", style: .default) { [weak self] _ in
+        ask.addAction(UIAlertAction(title: "Play together", style: .default) { [weak self] _ in
             UserDefaults.standard.set(friends + [friend.teamPlayerID], forKey: Self.known)
-            if let self, self.match === found { self.welcome() }
+            guard let self, self.match === found else { return }
+            self.question = nil
+            self.welcome()
         })
-        show(question)
+        question = ask
+        show(ask)
     }
 
     private func welcome() {
@@ -150,6 +186,10 @@ final class Online: NSObject, WKScriptMessageHandler {
         guard let match else { return }
         self.match = nil
         agreed = false
+        spoke = false
+        watch?.cancel()
+        question?.dismiss(animated: true)
+        question = nil
         match.delegate = nil
         match.disconnect()
         tell(["t": "left"])
@@ -178,7 +218,10 @@ extension Online: GKMatchDelegate {
         guard inbox.put(text) else { return }
         let id = ObjectIdentifier(match)
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.beat) {
-            guard let newest = self.inbox.take(), self.current(id) != nil, self.agreed else { return }
+            guard let newest = self.inbox.take(), self.current(id) != nil else { return }
+            self.heard = .now
+            self.spoke = true
+            guard self.agreed else { return }
             self.tell(["t": "said", "text": newest])
         }
     }
