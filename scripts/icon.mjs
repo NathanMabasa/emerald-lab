@@ -1,5 +1,5 @@
 // The app and tab icon: Emerald's own Rayquaza, read from the player's cartridge copy. The picture stays out of git.
-import { deflateSync, inflateSync } from 'node:zlib';
+import { deflateSync } from 'node:zlib';
 
 const PICTURE = 0xd37af8, COLOURS = 0xd382e4, SPRITE = 64;
 const MIDDLE = [22, 112, 82], EDGE = [3, 38, 34];
@@ -37,11 +37,6 @@ function png(size, colour) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
-const backdrop = (x, y, size) => {
-  const far = Math.min(1, Math.hypot(x - size / 2, y - size * 0.42) / (size * 0.72));
-  return MIDDLE.map((v, k) => Math.round(v + (EDGE[k] - v) * far));
-};
-
 export function icon(rom, size) {
   const tiles = unpack(rom, PICTURE), paints = unpack(rom, COLOURS);
   const dot = (x, y) => { const at = ((y >> 3) * 8 + (x >> 3)) * 32 + (y & 7) * 4 + ((x & 7) >> 1); return x < 0 || y < 0 || x >= SPRITE || y >= SPRITE ? 0 : (tiles[at] >> ((x & 1) * 4)) & 15; };
@@ -52,34 +47,7 @@ export function icon(rom, size) {
   return png(size, (x, y) => {
     const c = dot(left + Math.floor((x - across) / scale), top + Math.floor((y - down) / scale));
     if (c) { const word = paints.readUInt16LE(c * 2); return [0, 5, 10].map((shift) => Math.round((((word >> shift) & 31) * 255) / 31)); }
-    return backdrop(x, y, size);
-  });
-}
-
-/** Reads a plain 8-bit PNG with transparency. */
-function unpng(file) {
-  const parts = [];
-  let wide = 0, tall = 0;
-  for (let at = 8; at < file.length;) {
-    const size = file.readUInt32BE(at), name = file.toString('latin1', at + 4, at + 8), body = file.subarray(at + 8, at + 8 + size);
-    if (name === 'IHDR') { wide = body.readUInt32BE(0); tall = body.readUInt32BE(4); if (body[8] !== 8 || body[9] !== 6 || body[12]) throw new Error('This picture is not a plain RGBA PNG.'); }
-    if (name === 'IDAT') parts.push(body);
-    at += size + 12;
-  }
-  const raw = inflateSync(Buffer.concat(parts)), row = wide * 4, dots = Buffer.alloc(row * tall);
-  for (let y = 0; y < tall; y++) for (let i = 0, how = raw[y * (row + 1)]; i < row; i++) {
-    const a = i < 4 ? 0 : dots[y * row + i - 4], b = y ? dots[(y - 1) * row + i] : 0, c = i < 4 || !y ? 0 : dots[(y - 1) * row + i - 4], p = a + b - c;
-    const near = [a, b, c].reduce((best, v) => (Math.abs(p - v) < Math.abs(p - best) ? v : best));
-    dots[y * row + i] = raw[y * (row + 1) + 1 + i] + [0, a, b, (a + b) >> 1, near][how];
-  }
-  return { wide, tall, dots };
-}
-
-/** An icon with nothing from the games in it: the free leaves the trees are made of. */
-export function leaves(file, size) {
-  const { wide, tall, dots } = unpng(file);
-  return png(size, (x, y) => {
-    const at = (Math.floor((y / size) * tall) * wide + Math.floor((x / size) * wide)) * 4, solid = dots[at + 3] / 255;
-    return backdrop(x, y, size).map((v, k) => Math.round(v + (Math.min(255, dots[at + k] * 1.5 + 30) - v) * solid));
+    const far = Math.min(1, Math.hypot(x - size / 2, y - size * 0.42) / (size * 0.72));
+    return MIDDLE.map((v, k) => Math.round(v + (EDGE[k] - v) * far));
   });
 }

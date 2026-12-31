@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
-import { icon, leaves } from './icon.mjs';
+import { icon } from './icon.mjs';
 import { NAME } from './saves.mjs';
 
 const { values } = parseArgs({ options: { from: { type: 'string' }, 'with-saves': { type: 'boolean', default: false }, 'without-games': { type: 'boolean', default: false } } });
@@ -26,10 +26,8 @@ rmSync(phones, { recursive: true, force: true });
 mkdirSync(place, { recursive: true });
 for (const [name, data] of Object.entries(own)) writeFileSync(join(place, name), data);
 writeFileSync(join(game, 'needs.json'), JSON.stringify({ inside: !share, files: Object.entries(own).map(([name, data]) => ({ name, size: data.length, sha256: createHash('sha256').update(data).digest('hex') })) }));
-// The usual icon is a picture from the game, so a build to share wears the free leaves instead.
-const picture = (size) => (share ? leaves(readFileSync(join(project, 'public/nature/leaf.png')), size) : icon(cartridge, size));
-writeFileSync(join(game, 'icon.png'), picture(256));
-writeFileSync(join(project, 'ios/Emerald/App/Assets.xcassets/AppIcon.appiconset/icon.png'), picture(1024));
+writeFileSync(join(game, 'icon.png'), icon(cartridge, 256));
+writeFileSync(join(project, 'ios/Emerald/App/Assets.xcassets/AppIcon.appiconset/icon.png'), icon(cartridge, 1024));
 const kept = values['with-saves'] && existsSync(saves) ? readdirSync(saves).filter((name) => NAME.test(name)) : [];
 if (kept.length) mkdirSync(join(game, 'start'));
 for (const name of kept) cpSync(join(saves, name), join(game, 'start', name), { preserveTimestamps: true });
