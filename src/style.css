@@ -27,6 +27,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 #stage { flex: 1; min-width: 0; display: grid; place-items: center; position: relative; min-height: 0; background: #0a0e0c; container-type: size; }
 #screen { width: min(100cqw, 150cqh) !important; height: auto !important; aspect-ratio: 3 / 2; image-rendering: pixelated; background: #000; }
 #view { position: absolute; width: min(100cqw, 150cqh); aspect-ratio: 3 / 2; pointer-events: none; }
+#scene { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#scene[hidden] { display: block !important; visibility: hidden; }
 #view[hidden] { display: none; }
 #stage[data-finding='true'] #screen { visibility: hidden; }
 #stage[data-filter='soft'] #screen { image-rendering: auto; }
@@ -97,6 +99,8 @@ body:not([data-sheet]) #options .done, [data-sheet] #options :is(.alone, .shared
 [data-touch][data-sheet] #sheet { display: flex; position: absolute; z-index: 2; inset: 0; align-content: start; padding: calc(var(--top) + 60px) calc(max(var(--right), 14px) + 8px) calc(var(--bottom) + 14px) calc(max(var(--left), 14px) + 8px); overflow: auto; background: #070b14cc; user-select: text; -webkit-user-select: text; }
 [data-touch][data-sheet] #sheet .heading { display: block; position: absolute; top: calc(var(--top) + 18px); left: calc(max(var(--left), 14px) + 8px); font-size: 20px; }
 [data-touch] :is(#slots, .choices) button { min-height: 40px; }
+/* A phone keeps your place by itself and the game has its own SAVE, so slots made earlier can be opened but no new ones are made. */
+[data-touch]:not([data-app='mac']) #slots li[data-empty], [data-touch]:not([data-app='mac']) #slots button:not(.load), [data-touch]:not([data-app='mac']) h2:has(~ #slots):not(:has(~ #slots li:not([data-empty]))) { display: none; }
 [data-touch] #pause { display: none; }
 [data-touch][data-sheet] #pad { visibility: hidden; }
 
@@ -147,6 +151,62 @@ body:not([data-sheet]) #options .done, [data-sheet] #options :is(.alone, .shared
   #pad .small [data-zone='Select'] { left: 18px; top: 16px; }
   #pad .small [data-zone='Start'] { right: 18px; top: 16px; }
 }
+
+/* Battles by touch. A red frame holds each side's health in its own corner, and the choices sit under the right thumb. */
+#bout { position: absolute; inset: 0; z-index: 1; --frame: #c62a33; --rim: 9px; --in: calc(max(var(--left, 0px), var(--right, 0px)) * 0.6 + 14px); --dot: calc(100cqh / 200); touch-action: manipulation; }
+#bout::before, #bout::after { content: ''; position: absolute; right: 0; height: var(--rim); background: linear-gradient(var(--frame) 70%, #8f1a22 70%); pointer-events: none; }
+#bout::before { top: 0; left: 26%; clip-path: polygon(12px 0, 100% 0, 100% 100%, 0 100%); }
+#bout::after { bottom: 0; left: 0; }
+#bout .theirs, #bout .ours { position: absolute; pointer-events: none; filter: drop-shadow(0 2px 0 #20242e) drop-shadow(0 4px 5px #0006); }
+#bout .theirs { top: var(--rim); right: 0; display: grid; justify-items: end; }
+#bout .ours { left: 0; bottom: 30%; }
+#bout .plate { background: linear-gradient(#f3f4f6, #d3d6dc 48%, #b9bdc6 50%, #c9cdd4); }
+#bout .plate canvas { display: block; width: calc(var(--wide) * var(--dot)); height: auto; }
+#bout .plate:has(canvas[hidden]) { display: none; }
+#bout .theirs .plate { padding: 3px calc(var(--in) + 16px) 5px 30px; border-right: 10px solid var(--frame); clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 26px), calc(100% - 24px) 100%, 0 100%, 14px calc(100% - 16px)); }
+#bout .ours .plate { padding: 5px 34px 4px var(--in); clip-path: polygon(0 0, calc(100% - 16px) 0, calc(100% - 16px) calc(100% - 20px), 100% 100%, 0 100%); }
+#bout .balls { display: flex; gap: 6px; height: 24px; align-items: center; background: #171b24d9; }
+#bout .balls[hidden] { display: none; }
+#bout .foe { padding: 0 calc(var(--in) + 8px) 0 34px; clip-path: polygon(0 0, 100% 0, 100% 100%, 20px 100%); }
+#bout .balls i { width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px #c9cdd4aa; }
+#bout .balls .ready { background: radial-gradient(circle, #fff 0 2px, #20242e 2.2px 3.4px, #0000 3.6px), linear-gradient(#e2404a 43%, #20242e 43% 57%, #f3f4f6 57%); box-shadow: 0 0 0 1px #20242e; }
+#bout .balls .out { background: linear-gradient(#7b818d 43%, #20242e 43% 57%, #a9aeb8 57%); box-shadow: 0 0 0 1px #20242e; opacity: 0.75; }
+#bout .says { position: absolute; inset: 70% 0 0; display: grid; place-items: center; background: linear-gradient(#242b3bf2, #0e121bf7); border-top: 4px solid var(--frame); pointer-events: none; }
+#bout .says canvas { height: calc(30cqh - 4px); aspect-ratio: 5; image-rendering: pixelated; }
+#bout[data-bare] :is(.says, .theirs, .ours) { display: none; }
+#bout:is([data-ask='action'], [data-ask='moves']) .says { display: none; }
+#bout:is([data-ask='action'], [data-ask='moves']) .ours { bottom: var(--rim); }
+#bout :is(.actions, .moves, .yesno) { position: absolute; right: 0; bottom: 0; display: none; }
+#bout[data-ask='action'] .actions { display: block; }
+#bout[data-ask='moves'] .moves, #bout[data-ask='yesno'] .yesno { display: grid; }
+#bout button { position: relative; display: grid; place-items: center; align-content: center; min-width: 0; min-height: 0; padding: 0 8px; border: 0; border-radius: 0; color: #f2f6fa; background: none; touch-action: manipulation; }
+#bout .face { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
+#bout button:active { filter: brightness(1.25); translate: 0 2px; }
+#bout :is(b, small) { position: relative; }
+#bout .actions { width: calc(min(43cqw, 372px) + var(--in)); height: min(49cqh, 190px); }
+/* The frame widens into a red bay that holds the four choices. */
+#bout .actions::before, #bout .moves::before { content: ''; position: absolute; inset: 0; background: linear-gradient(#ea5a5c 0 2px, var(--frame) 2px); }
+#bout .actions::before { clip-path: polygon(27% 0, 100% 0, 100% 100%, 0 100%, 0 calc(100% - var(--rim))); }
+#bout .own { position: absolute; right: 0; bottom: 100%; padding: 0 var(--in) 0 40px; clip-path: polygon(22px 0, 100% 0, 100% 100%, 0 100%); }
+#bout .own[data-who]::before { content: attr(data-who); margin-right: 8px; color: #f2f6fa; font: 700 13px/1 ui-rounded, system-ui, sans-serif; }
+#bout .actions button { position: absolute; }
+#bout .do-0 { left: 26.5%; right: var(--in); top: 6%; height: 50%; }
+#bout .do-1 { left: 6%; width: 19.5%; top: 17%; bottom: 7%; }
+#bout .do-3 { left: 26.5%; right: calc(var(--in) + 27.5%); top: 59%; bottom: 7%; }
+#bout .do-2 { right: var(--in); width: 26.5%; top: 41%; bottom: 7%; }
+#bout .undo { right: 100%; bottom: calc(var(--rim) + 6px); width: 84px; height: 44px; }
+#bout .undo[hidden] { display: none; }
+#bout .moves { width: calc(min(50cqw, 440px) + var(--in)); padding: 14px var(--in) 14px 44px; grid-template-columns: 1fr 1fr; grid-auto-rows: 52px; gap: 8px; }
+#bout .moves::before { clip-path: polygon(40px 0, 100% 0, 100% 100%, 0 100%, 0 calc(100% - var(--rim))); }
+#bout .moves .back { grid-column: 1 / -1; height: 40px; }
+#bout .moves { grid-template-rows: 52px 52px 40px; }
+#bout .yesno { right: var(--in); bottom: calc(30% + 14px); grid-template-columns: 108px 108px; grid-auto-rows: 56px; gap: 10px; }
+#bout .none:is(button) { visibility: hidden; }
+#bout [data-spent] { opacity: 0.5; }
+#bout small { display: block; opacity: 0.9; line-height: 1; }
+#bout b { line-height: 1; }
+[data-controller] #bout [data-here] { filter: brightness(1.35); }
+[data-touch][data-playing][data-bout]:not([data-bout='pad']):not([data-controller]) #pad { display: none; }
 
 [data-app] header .button, [data-app] :is(#download, #full, #details) { display: none; }
 [data-app='mac'] .keys { display: block; }

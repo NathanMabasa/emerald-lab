@@ -1,0 +1,319 @@
+/** Builds a solid model of one outdoor map: ground with real banks, houses with walls and roofs, trees, grass and signs. One square is one unit. */
+import { BufferAttribute, BufferGeometry, CanvasTexture, type Color, DoubleSide, FrontSide, Group, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, NearestFilter, Object3D, SRGBColorSpace, type Texture, Vector3 } from 'three';
+import type { Nature, Shape } from './nature';
+import { paint, release, scatter, smooth, surface } from './paint3d';
+import type { Blueprint } from './world';
+
+const BANK = 0.62, RISE = 5, FINE = 3, CHUNK = 12, WALL = 2.45, FOOT = 0.06;
+/** Pictures from the game always face the camera. */
+export const CARDS = new Set(['tuft', 'flower']);
+export interface Planting { shape: string; x: number; y: number; z: number; turn: number; wide: number; tall: number; tone: Color }
+export interface Tones { light: Color; dark: Color; wood: Color }
+
+/** The lightest and darkest greens of the game's own tree. */
+export function tones(tree: HTMLCanvasElement | null): Tones {
+  const px = tree?.getContext('2d')?.getImageData(0, 0, tree.width, tree.height).data, greens: [number, number, number][] = [];
+  if (px) for (let i = 0; i < px.length; i += 16) { const r = px[i] ?? 0, g = px[i + 1] ?? 0, b = px[i + 2] ?? 0; if (px[i + 3] && g > r * 1.05 && g > b * 1.2) greens.push([r, g, b]); }
+  greens.sort((a, b) => a[1] - b[1]);
+  const at = (t: number) => greens[Math.floor((greens.length - 1) * t)] ?? [96, 160, 60];
+  return { light: paint(...at(0.82)), dark: paint(...at(0.3)), wood: paint(104, 74, 52) };
+}
+
+/** Collects triangles by hand, for shapes cut to fit the map's own artwork. */
+class Shell {
+  readonly position: number[] = []; readonly uv: number[] = []; readonly colour: number[] = []; readonly index: number[] = [];
+  quad(points: readonly (readonly [number, number, number])[], uv: readonly (readonly [number, number])[], shade = 1): void {
+    const at = this.position.length / 3;
+    points.forEach((p, i) => { this.position.push(...p); this.uv.push(...(uv[i] ?? [0, 0])); this.colour.push(shade, shade, shade); });
+    this.index.push(at, at + 1, at + 2, at, at + 2, at + 3);
+  }
+  geometry(): BufferGeometry {
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(Float32Array.from(this.position), 3));
+    g.setAttribute('uv', new BufferAttribute(Float32Array.from(this.uv), 2));
+    g.setAttribute('color', new BufferAttribute(Float32Array.from(this.colour), 3));
+    g.setIndex(this.index);
+    g.computeVertexNormals();
+    return g;
+  }
+}
+
+/** Repeats every 20 squares, the size of a route, so a tree looks the same from both sides of a border between two maps. */
+const own = (x: number, z: number) => { const m = (v: number) => ((Math.floor(v) % 20) + 20) % 20; return scatter(m(x) * 7919 + m(z) * 104729 + 13); };
+
+const texture = (from: HTMLCanvasElement, crisp: boolean): CanvasTexture => {
+  const t = new CanvasTexture(from);
+  t.colorSpace = SRGBColorSpace;
+  t.magFilter = crisp ? NearestFilter : LinearFilter;
+  t.minFilter = LinearMipmapLinearFilter;
+  t.anisotropy = 4;
+  return t;
+};
+
+/** The game's own picture of a plant, standing up. */
+function card(from: HTMLCanvasElement, rows: readonly number[]): Shape {
+  const shell = new Shell();
+  for (const z of rows) shell.quad([[-0.5, 0, z], [0.5, 0, z], [0.5, 1, z], [-0.5, 1, z]], [[0, 0], [1, 0], [1, 1], [0, 1]]);
+  const geometry = shell.geometry(), picture = texture(from, true);
+  geometry.setAttribute('normal', new BufferAttribute(Float32Array.from({ length: shell.position.length }, (_, i) => [0, 0.8, 0.6][i % 3] ?? 0), 3));
+  picture.generateMipmaps = false;
+  picture.minFilter = LinearFilter;
+  return { kind: 'card', geometry, picture };
+}
+
+/** Gives a flat picture from the game thickness, pixel by pixel. */
+function thicken(shell: Shell, px: Uint32Array, wide: number, tall: number, x: number, y: number, z: number, thick: number): void {
+  const unit = 1 / 16, H = unit * 1.2, at = (c: number, r: number) => (c < 0 || c >= wide || r < 0 || r >= tall ? 0 : px[r * wide + c] ?? 0);
+  for (let r = 0; r < tall; r++) for (let c = 0; c < wide; c++) {
+    const ink = at(c, r);
+    if (!(ink >>> 24)) continue;
+    const X = x + c * unit, Y = y + (tall - r - 1) * H, tone = paint(ink & 255, (ink >> 8) & 255, (ink >> 16) & 255);
+    const face = (points: [number, number, number][], shade: number) => { shell.quad(points, []); shell.colour.splice(-12, 12, ...[0, 1, 2, 3].flatMap(() => [tone.r * shade, tone.g * shade, tone.b * shade])); };
+    face([[X, Y, z], [X + unit, Y, z], [X + unit, Y + H, z], [X, Y + H, z]], 1);
+    if (!(at(c, r - 1) >>> 24)) face([[X, Y + H, z], [X + unit, Y + H, z], [X + unit, Y + H, z - thick], [X, Y + H, z - thick]], 1);
+    if (!(at(c - 1, r) >>> 24)) face([[X, Y, z - thick], [X, Y, z], [X, Y + H, z], [X, Y + H, z - thick]], 0.8);
+    if (!(at(c + 1, r) >>> 24)) face([[X + unit, Y, z], [X + unit, Y, z - thick], [X + unit, Y + H, z - thick], [X + unit, Y + H, z]], 0.8);
+  }
+}
+
+/** Puts many copies of a few shapes on the ground, cut into blocks so only the ones in view are drawn. */
+export function plant(to: Group, list: Planting[], shapes: Map<string, Shape[]>, leaf: Texture, wood: Color): void {
+  const sets = new Map<string, Planting[]>(), spot = new Object3D(), at = new Matrix4(), up = new Vector3(0, 1, 0);
+  for (const p of list) { const key = `${p.shape}:${Math.floor(p.x / CHUNK)}:${Math.floor(p.z / CHUNK)}`; sets.set(key, [...(sets.get(key) ?? []), p]); }
+  const looks = {
+    leaf: surface({ map: leaf, alphaTest: 0.45, side: DoubleSide, sway: 'leaf', thins: true, leafy: true, vertexColors: true }),
+    wood: surface({ color: wood, thins: true }),
+  };
+  for (const [key, group] of sets) {
+    for (const { kind, geometry, picture } of shapes.get(key.split(':')[0] ?? '') ?? []) {
+      const look = kind === 'card' ? surface({ map: picture ?? null, alphaTest: 0.5, side: DoubleSide, sway: 'grass', leafy: true, lawn: true }) : kind === 'leaf' ? looks.leaf : looks.wood, mesh = new InstancedMesh(geometry, look, group.length);
+      group.forEach((p, i) => {
+        spot.position.set(p.x, p.y, p.z);
+        spot.quaternion.setFromAxisAngle(up, p.turn);
+        spot.scale.set(p.wide, p.tall, p.wide);
+        spot.updateMatrix();
+        mesh.setMatrixAt(i, at.copy(spot.matrix));
+        if (kind !== 'wood') mesh.setColorAt(i, p.tone);
+      });
+      mesh.castShadow = kind !== 'card';
+      mesh.receiveShadow = true;
+      mesh.computeBoundingSphere();
+      to.add(mesh);
+    }
+  }
+}
+
+/** Gives a leafy crown light tips and a deep underside, in the game's own greens. */
+export function dress(nature: Nature, { light, dark }: Tones, { tuft, flower }: Blueprint): Map<string, Shape[]> {
+  const shapes = new Map<string, Shape[]>();
+  for (const [name, parts] of nature.models) shapes.set(name, parts.map(({ kind, geometry }) => {
+    if (kind !== 'leaf') return { kind, geometry };
+    const own = geometry.clone(), p = own.getAttribute('position') as BufferAttribute, n = own.getAttribute('normal') as BufferAttribute, c = own.getAttribute('color') as BufferAttribute, middle = new Vector3();
+    own.computeBoundingBox();
+    const box = own.boundingBox;
+    if (!box) return { kind, geometry };
+    box.getCenter(middle);
+    const high = Math.max(0.01, box.max.y - box.min.y);
+    for (let i = 0; i < p.count; i++) {
+      const y = (p.getY(i) - box.min.y) / high, out = new Vector3(p.getX(i) - middle.x, (p.getY(i) - middle.y) * 1.1, p.getZ(i) - middle.z), deep = Math.min(1, out.length() / (high * 0.55)), t = smooth(0.1, 1, y * 0.75 + deep * 0.35);
+      // The leaf picture is a flat green of its own, so its colour is divided out here.
+      c.setXYZ(i, (dark.r + (light.r - dark.r) * t) / 0.095 * (0.55 + 0.45 * deep), (dark.g + (light.g - dark.g) * t) / 0.2 * (0.55 + 0.45 * deep), Math.min(8, (dark.b + (light.b - dark.b) * t) / 0.03) * (0.55 + 0.45 * deep));
+      out.normalize();
+      n.setXYZ(i, out.x, out.y, out.z);
+    }
+    return { kind, geometry: own };
+  }));
+  shapes.set('tuft', [card(tuft, [0.22])]);
+  shapes.set('flower', [card(flower, [0.1])]);
+  return shapes;
+}
+
+export class Land {
+  readonly group = new Group();
+  /** Where windows shine onto the ground after dark. */
+  readonly lamps: Vector3[] = [];
+  private readonly banks: Blueprint['ledges'];
+  private readonly windows = surface({ side: DoubleSide, vertexColors: true, alphaTest: 0.5, thins: true });
+  private readonly made: { dispose(): void }[] = [];
+
+  constructor(readonly plan: Blueprint, nature: Nature) {
+    this.banks = plan.ledges;
+    const colour = tones(plan.tree), shapes = dress(nature, colour, plan);
+    this.lay();
+    this.build();
+    this.stand();
+    plant(this.group, this.scenery(), shapes, nature.leaf, colour.wood);
+    for (const [name, parts] of shapes) for (const [i, part] of parts.entries()) if (part.geometry !== nature.models.get(name)?.[i]?.geometry) this.made.push(part.geometry, ...(part.picture ? [part.picture] : []));
+  }
+
+  /** Ground just above a ledge is a bank. It eases back down behind and to the sides, so every path still joins up. */
+  heightAt(x: number, z: number): number {
+    let high = 0;
+    for (const { x: lx, z: lz, dx, dz } of this.banks) {
+      const along = (lx + 0.5 + dx * 0.05 - x) * dx + (lz + 0.5 + dz * 0.05 - z) * dz, side = Math.max(0, Math.abs(dx ? z - lz - 0.5 : x - lx - 0.5) - 0.5);
+      if (along > RISE || side > 1.6 || along < -2) continue;
+      const fall = along < 0 ? 1 - smooth(0, 0.3 + side, -along) : 1 - smooth(0.2, RISE, along);
+      high = Math.max(high, BANK * fall * (1 - smooth(0, 1.6, side)));
+    }
+    return high;
+  }
+
+  /** True when a house or tree nearer the camera stands over this spot. */
+  hides(x: number, z: number): boolean {
+    return this.plan.houses.some((h) => { const a = h[0], b = h[h.length - 1]; return a && b && x > a.x - 0.4 && x < b.x + 1.4 && z < a.front - 0.5 && z > a.top - 3; })
+      || this.plan.plants.some((p) => p.kind === 'tree' && Math.abs(p.x - x) < 1.25 && p.z > z + 0.3 && p.z < z + 3.2);
+  }
+
+  set lit(lamp: number) { this.windows.emissiveIntensity = lamp * 2.6; }
+
+  private lay(): void {
+    const { left, top, wide, tall, ground } = this.plan, across = wide * FINE, down = tall * FINE, count = (across + 1) * (down + 1), position = new Float32Array(count * 3), uv = new Float32Array(count * 2), index = new Uint32Array(across * down * 6);
+    for (let r = 0, i = 0; r <= down; r++) for (let c = 0; c <= across; c++, i++) {
+      const x = left + c / FINE, z = top + r / FINE;
+      position.set([x, this.banks.length ? this.heightAt(x, z) : 0, z], i * 3);
+      uv.set([c / across, 1 - r / down], i * 2);
+      if (c === across || r === down) continue;
+      index.set([i, i + across + 1, i + 1, i + 1, i + across + 1, i + across + 2], (r * across + c) * 6);
+    }
+    const g = new BufferGeometry(), map = texture(ground, false);
+    g.setAttribute('position', new BufferAttribute(position, 3));
+    g.setAttribute('uv', new BufferAttribute(uv, 2));
+    g.setIndex(new BufferAttribute(index, 1));
+    g.computeVertexNormals();
+    const mesh = new Mesh(g, surface({ map, lawn: true, pools: true }));
+    mesh.receiveShadow = true;
+    this.made.push(map);
+    this.group.add(mesh);
+  }
+
+  /** Some houses have a smaller upper floor standing on a wide lower roof. Its edges are found in the artwork, in the game's pixels. */
+  private storey(from: CanvasRenderingContext2D, column: number, row: number, wide: number, tall: number): { left: number; right: number; shoulder: number; roof: number; wall: number } | null {
+    const px = from.getImageData(column, row, wide, tall).data, solid = (x: number, y: number) => (px[(y * wide + x) * 4 + 3] ?? 0) > 0, rows = Array.from({ length: tall }, (_, y) => y), across = Array.from({ length: wide }, (_, x) => x);
+    const shoulder = rows.find((y) => across.filter((x) => solid(x, y)).length > wide * 0.94) ?? 0, above = across.filter((x) => solid(x, shoulder >> 1)), left = above[0] ?? 0, right = (above[above.length - 1] ?? 0) + 1;
+    if (shoulder < 8 || left < 4 || wide - right < 4) return null;
+    const pale = rows.filter((y) => { const i = (y * wide + (wide >> 1)) * 4, r = px[i] ?? 0, g = px[i + 1] ?? 0, b = px[i + 2] ?? 0; return y > shoulder + 8 && Math.min(r, g, b) > 150 && Math.max(r, g, b) - Math.min(r, g, b) < 50; });
+    return pale.length > 1 ? { left, right, shoulder, roof: (pale[0] ?? 0) - 2, wall: (pale[pale.length - 1] ?? 0) + 2 } : null;
+  }
+
+  /** Machinery painted on a big roof is lifted off to stand by itself, and the tiles beside it close the gap. */
+  private unbolt(from: CanvasRenderingContext2D, column: number, row: number, wide: number, tall: number): { px: Uint32Array; wide: number; tall: number; at: number; down: number } | null {
+    const image = from.getImageData(column, row, wide, tall), px = new Uint32Array(image.data.buffer), metal = (c: number) => { const r = c & 255, g = (c >> 8) & 255, b = (c >> 16) & 255; return c >>> 24 && b >= r && b >= g && r + g + b > 300 && r + g + b < 740; };
+    const spans = Array.from({ length: tall }, (_, y) => { const on = Array.from({ length: wide }, (_, x) => x).filter((x) => metal(px[y * wide + x] ?? 0) && x > 3 && x < wide - 3); return on.length > 5 ? [Math.max(0, (on[0] ?? 0) - 1), Math.min(wide - 1, (on[on.length - 1] ?? 0) + 1)] as const : null; }), used = spans.flatMap((s, y) => (s ? [y] : []));
+    const first = Math.min(...spans.map((s) => s?.[0] ?? wide)), last = Math.max(...spans.map((s) => s?.[1] ?? 0)), down = used[0] ?? 0, high = (used[used.length - 1] ?? 0) - down + 2, across = last - first + 1;
+    if (used.length < 20 || across > 52) return null;
+    const cut = new Uint32Array(across * high), step = last + 48 < wide ? 48 : -48;
+    for (let y = down; y < down + high && y < tall; y++) {
+      const span = spans[y] ?? spans[y - 1];
+      if (!span) continue;
+      for (let x = span[0]; x <= span[1]; x++) { cut[(y - down) * across + x - first] = px[y * wide + x] ?? 0; px[y * wide + x] = px[y * wide + x + step] ?? 0; }
+    }
+    from.putImageData(image, column, row);
+    return { px: cut, wide: across, tall: high, at: first, down: down + high };
+  }
+  private readonly machines: { px: Uint32Array; wide: number; tall: number; x: number; y: number; z: number }[] = [];
+
+  private build(): void {
+    const { left, top, wide, tall, upright, houses } = this.plan, shell = new Shell(), u = (x: number) => (x - left) / wide, v = (row: number) => 1 - (row - top) / tall;
+    for (const house of houses) {
+      const first = house[0], last = house[house.length - 1];
+      if (!first || !last) continue;
+      const middle = (first.x + last.x + 1) / 2, start = Math.min(...house.map((c) => c.top)), front = Math.max(...house.map((c) => c.front)), eaves = Math.min(...house.map((c) => c.eaves)), deep = Math.max(1.5, front - start - 0.4), rows = Math.max(1, eaves - start), pen = upright.getContext('2d', { willReadFrequently: true }), upper = pen && this.storey(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16)), crest = start + (upper ? upper.shoulder / 16 : 0), rise = upper ? 1.15 : Math.min(2, rows * (house.length > 6 ? 0.42 : 0.56));
+      const ridge = front - deep * 0.76, back = front - deep, lip = front + 0.34, eave = WALL - 0.12, spread = (x: number) => middle + (x - middle) * 1.06;
+      const machine = pen && house.length > 6 && this.unbolt(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16));
+      if (machine) { const t = 1 - machine.down / (rows * 16); this.machines.push({ ...machine, x: first.x + machine.at / 16, y: eave + (WALL + rise - eave) * t - 0.12, z: lip + (ridge - lip) * t }); }
+      for (const { x, end } of house) {
+        shell.quad([[x, 0, front], [x + 1, 0, front], [x + 1, WALL, front], [x, WALL, front]], [[u(x), v(end)], [u(x + 1), v(end)], [u(x + 1), v(eaves)], [u(x), v(eaves)]]);
+        const a = spread(x), b = spread(x + 1), under = v(eaves + 0.02), over = v(crest);
+        shell.quad([[a, eave, lip], [b, eave, lip], [b, WALL + rise, ridge], [a, WALL + rise, ridge]], [[u(x), under], [u(x + 1), under], [u(x + 1), over], [u(x), over]]);
+        shell.quad([[b, eave, back - 0.25], [a, eave, back - 0.25], [a, WALL + rise, ridge], [b, WALL + rise, ridge]], [[u(x + 1), under], [u(x), under], [u(x), v(crest + 1)], [u(x + 1), v(crest + 1)]], 0.8);
+        // The edge of the roof, with a thin dark line of its own underneath.
+        shell.quad([[a, eave - 0.14, lip], [b, eave - 0.14, lip], [b, eave, lip], [a, eave, lip]], [[u(x), v(eaves - 0.02)], [u(x + 1), v(eaves - 0.02)], [u(x + 1), v(eaves - 0.1)], [u(x), v(eaves - 0.1)]], 0.7);
+        shell.quad([[a, eave - 0.14, lip], [a, eave - 0.14, front], [b, eave - 0.14, front], [b, eave - 0.14, lip]], [[u(x), v(eaves - 0.02)], [u(x), v(eaves - 0.02)], [u(x + 1), v(eaves - 0.02)], [u(x + 1), v(eaves - 0.02)]], 0.45);
+      }
+      for (const [edge, own, turn] of [[first.x + 0.08, first, 1], [last.x + 0.92, last, -1]] as const) {
+        const inner = turn > 0 ? own.x + 0.2 : own.x + 0.8, outer = turn > 0 ? own.x + 0.5 : own.x + 0.5;
+        for (let z = front; z > back + 0.01; z -= 1) {
+          const far = Math.max(back, z - 1), points: [number, number, number][] = [[edge, 0, far], [edge, 0, z], [edge, WALL, z], [edge, WALL, far]], edges: [number, number][] = [[u(inner), v(own.end)], [u(outer), v(own.end)], [u(outer), v(eaves)], [u(inner), v(eaves)]];
+          shell.quad(turn > 0 ? points : [...points].reverse(), turn > 0 ? edges : [...edges].reverse(), 0.86);
+        }
+        const flat: [number, number] = [u((inner + outer) / 2), v(eaves + 0.95)];
+        shell.quad([[edge, WALL - 0.02, front], [edge, WALL + rise - 0.08, ridge], [edge, WALL - 0.02, back], [edge, WALL - 0.02, back]], [flat, flat, flat, flat], 0.8);
+      }
+      if (upper) {
+        const col = (px: number) => first.x + px / 16, row = (px: number) => v(start + px / 16), climb = (rows * 16 - upper.wall) / (rows * 16 - upper.shoulder), z = lip + (ridge - lip) * climb, foot = eave + (WALL + rise - eave) * climb, head = foot + 0.42, peak = head + 0.95, a = spread(col(upper.left)), b = spread(col(upper.right)), l = u(col(upper.left)), r = u(col(upper.right)), over = z + 0.2, top2 = z - (z - back) * 0.72, w0 = a + 0.1, w1 = b - 0.1;
+        shell.quad([[w0, foot - 0.05, z], [w1, foot - 0.05, z], [w1, head + 0.08, z], [w0, head + 0.08, z]], [[l, row(upper.wall)], [r, row(upper.wall)], [r, row(upper.roof)], [l, row(upper.roof)]]);
+        shell.quad([[a, head, over], [b, head, over], [b, peak, top2], [a, peak, top2]], [[l, row(upper.roof)], [r, row(upper.roof)], [r, row(1)], [l, row(1)]]);
+        shell.quad([[b, head, back - 0.2], [a, head, back - 0.2], [a, peak, top2], [b, peak, top2]], [[r, row(upper.shoulder - 1)], [l, row(upper.shoulder - 1)], [l, row(1)], [r, row(1)]], 0.8);
+        shell.quad([[a, head - 0.12, over], [b, head - 0.12, over], [b, head, over], [a, head, over]], [[l, row(upper.roof - 0.2)], [r, row(upper.roof - 0.2)], [r, row(upper.roof - 1)], [l, row(upper.roof - 1)]], 0.7);
+        for (const [edge, own, turn] of [[w0, first, 1], [w1, last, -1]] as const) {
+          const inner = own.x + (turn > 0 ? 0.2 : 0.8), outer = own.x + 0.5, high = v(eaves + 0.6), low = v(own.end - 0.5), pale: [number, number] = [u((inner + outer) / 2), v(eaves + 0.95)];
+          for (let far = z; far > back + 0.01; far -= 1) {
+            const next = Math.max(back, far - 1), points: [number, number, number][] = [[edge, eave, next], [edge, eave, far], [edge, head + 0.02, far], [edge, head + 0.02, next]], edges: [number, number][] = [[u(inner), low], [u(outer), low], [u(outer), high], [u(inner), high]];
+            shell.quad(turn > 0 ? points : points.reverse(), turn > 0 ? edges : edges.reverse(), 0.86);
+          }
+          shell.quad([[edge, head, z], [edge, peak - 0.07, top2], [edge, head, back], [edge, head, back]], [pale, pale, pale, pale], 0.8);
+        }
+      }
+      this.lamps.push(new Vector3(middle, 1.1, front + 0.9));
+    }
+    if (!shell.index.length) return;
+    const map = texture(upright, true), glow = texture(this.panes(), true), mesh = new Mesh(shell.geometry(), this.windows);
+    this.windows.map = map;
+    this.windows.emissiveMap = glow;
+    this.windows.emissive = paint(255, 206, 128);
+    mesh.castShadow = mesh.receiveShadow = true;
+    this.made.push(map, glow);
+    this.group.add(mesh);
+  }
+
+  /** The blue glass in the walls, white on black. */
+  private panes(): HTMLCanvasElement {
+    const { upright, houses, top, left } = this.plan, to = Object.assign(document.createElement('canvas'), { width: upright.width, height: upright.height }), g = to.getContext('2d'), from = upright.getContext('2d');
+    if (!g || !from) return to;
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, to.width, to.height);
+    for (const { x, eaves, end } of houses.flat()) {
+      const image = from.getImageData((x - left) * 16, (eaves - top) * 16, 16, (end - eaves) * 16), px = image.data;
+      for (let i = 0; i < px.length; i += 4) { const r = px[i] ?? 0, gr = px[i + 1] ?? 0, b = px[i + 2] ?? 0, on = b > 130 && b > r * 1.35 && b > gr * 0.9 ? 255 : 0; px[i] = px[i + 1] = px[i + 2] = on; px[i + 3] = 255; }
+      g.putImageData(image, (x - left) * 16, (eaves - top) * 16);
+    }
+    return to;
+  }
+
+  /** Signs, letterboxes and fences: the game's own pixels, given thickness. */
+  private stand(): void {
+    const { props, upright, left, top } = this.plan, from = upright.getContext('2d'), shell = new Shell();
+    if (!from) return;
+    for (const { x, top: row, end } of props) {
+      const tall = (end - row) * 16, px = new Uint32Array(from.getImageData((x - left) * 16, (row - top) * 16, 16, tall).data.buffer);
+      thicken(shell, px, 16, tall, x, this.heightAt(x + 0.5, end - 0.5), end - 0.35, 0.26);
+    }
+    for (const m of this.machines) thicken(shell, m.px, m.wide, m.tall, m.x, m.y, m.z, 0.9);
+    if (!shell.index.length) return;
+    const mesh = new Mesh(shell.geometry(), surface({ vertexColors: true, side: FrontSide, thins: true }));
+    mesh.castShadow = mesh.receiveShadow = true;
+    this.group.add(mesh);
+  }
+
+  private scenery(): Planting[] {
+    const out: Planting[] = [], white = paint(255, 255, 255);
+    let random = scatter(41);
+    const warm = () => { const l = 0.86 + random() * 0.28; return white.clone().setRGB(l * (0.94 + random() * 0.14), l, l * 0.95); };
+    const put = (shape: string, x: number, z: number, wide: number, tall: number, tone = warm(), sink = FOOT) => out.push({ shape, x, y: this.heightAt(x, z) - sink, z, turn: CARDS.has(shape) ? 0 : random() * 6.3, wide, tall, tone });
+    for (const { kind, x, z } of this.plan.plants) {
+      random = own(x, z);
+      if (kind === 'tree') {
+        const size = 0.52 + random() * 0.09;
+        put(['CommonTree_1', 'CommonTree_2', 'CommonTree_5', 'CommonTree_3'][Math.floor(random() * 3.4)] ?? 'CommonTree_1', x, z, size, size * 0.86, undefined, 0.62);
+      } else if (kind === 'sapling') put('CommonTree_5', x, z, 0.32, 0.32, undefined, 0.3);
+      else if (kind === 'bush') put('Bush_Common', x, z, 0.62, 0.7);
+      else put(kind, x, z + (kind === 'tuft' ? 0.1 : 0.2), 1, 1, white, 0.03);
+    }
+    return out;
+  }
+
+  dispose(): void {
+    this.group.traverse((o) => { if (o instanceof InstancedMesh) { release(o.material); o.dispose(); } else if (o instanceof Mesh) { o.geometry.dispose(); release(o.material); } });
+    for (const m of this.made) m.dispose();
+  }
+}

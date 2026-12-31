@@ -138,6 +138,13 @@ export class Meadow {
     return is;
   }
   forgetSaplings(): void { this.saplings.clear(); this.likenesses = []; }
+  /** A patch of ground, four squares wide, that repeats without a seam. */
+  swatch(of: 'lawn' | 'path'): HTMLCanvasElement {
+    const size = 16 * REPEAT * FINE, made = canvas(size, size), image = new ImageData(size, size);
+    new Uint32Array(image.data.buffer).set(this[of]);
+    made.getContext('2d')?.putImageData(image, 0, 0);
+    return made;
+  }
   private shared(id: number): number { return (this.highland && HIGHLAND.get(id)) || id; }
   isTreePart(square: number): boolean { const id = this.shared(square); return TREE_LEFT.has(id) || TREE_RIGHT.has(id) || CROWN_LEFT.has(id) || CROWN_RIGHT.has(id); }
   /** The ground this square's own picture shows behind the tree, if it is not simply more of what is around it. */

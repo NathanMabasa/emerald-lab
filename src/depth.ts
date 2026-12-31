@@ -20,6 +20,9 @@ import { Pack } from './pack';
 import { Roster } from './roster';
 import { Windows } from './windows';
 import { Summary } from './summary';
+import type { Ask, Ball, Turn } from './bout';
+import type { Diorama } from './diorama';
+import { MOVES, MOVE_NAME, MOVE_NAMES, MOVE_SIZE, words } from './party';
 import { type Live, People } from './people';
 import { type Actor, type MapView, PEOPLE, World } from './world';
 
@@ -38,6 +41,8 @@ const GENDER = 8, ART_MARK = 0x16, ART_MARKS = { game: 0xe1, black: 0xb1 } as co
 const SAVE_POINTER = 0x5d8c, SETTINGS_POINTER = 0x5d90, MAP_LAYOUT = 0x5dc0, MAP_TYPE = 0x3732f, MAP_BORDER = 7;
 const OUTDOORS = new Set([1, 2, 3, 6]); // town, city, route, ocean route
 const ROOM = 8, UNDERGROUND = 4, UNDERWATER = 5, MAP_HEADER = 0x37318, SETTLE_FRAMES = 12;
+/** Littleroot Town and Route 101. */
+const MODELLED = new Set(['0:9', '0:16']);
 const HERO_X = 112, HERO_Y = 72;
 // Black draws people 26 pixels tall; Emerald draws them 21.
 // The hero sits on top of a Pokemon while swimming, so at full size the pair would tower over everyone else.
@@ -75,9 +80,16 @@ const MENU_STEP = 0x5df4, MENU_WAITS = 0x0809fac5, MENU_CURSOR = 0x3760e, MENU_R
 interface Square { x: number; top: number }
 interface Hardware { rom: number; io: number; iwram: number; wram: number; palette: number; vram: number; oam: number }
 
+/** Which part of the game is waiting for our side in a battle, and where it keeps the arrow. */
+const CONTROLLERS = 0x5d60, ASKS_ACTION = 0x57588, ASKS_TARGET = 0x57824, ASKS_MOVE = 0x57bfc, ACTION_CURSOR = 0x244ac, MOVE_CURSOR = 0x244b0, BATTLERS = 0x24084, BATTLER_SIZE = 0x58, OUR_PARTY = 0x244ec, THEIR_PARTY = 0x24744, MEMBER_SIZE = 100, BATTLE_KIND = 0x22fec;
+
 export class DepthView {
   on = true;
   solid3d = true;
+  private fought = 0;
+  /** The solid world of the HD test, once it has loaded, and whether it drew the last picture. */
+  diorama: Diorama | null = null;
+  solid = false;
   private wetAt = -Infinity;
   private shoreKey = '';
   aloud: ((text: string) => void) | null = null;
@@ -462,6 +474,7 @@ export class DepthView {
   }
 
   private paint(): boolean {
+    this.solid = false;
     if (!this.hw) return false;
     const page = this.start.open ? this.out.getContext('2d') : null;
     if (page) return this.drawStart(page);
@@ -503,6 +516,14 @@ export class DepthView {
     // The game runs on its own thread; if it scrolled while we were reading, read again so the ground and the people stay in step.
     if (scroll().join() !== `${sx},${sy}`) { [sx, sy] = scroll(); ({ map, actors } = look()); }
     if (!starting) this.track(sx, sy);
+    if (map && standing && this.modelled() && this.attempt((d) => d.walk({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, actors, light, brightness, now))) {
+      ctx.clearRect(0, 0, this.out.width, this.out.height);
+      this.solid = true;
+      this.drawOverlay(ctx, colours, dispcnt);
+      this.drawBreath(ctx, now);
+      this.drawNotice(ctx, now);
+      return true;
+    }
     if (map && standing) {
       this.world.render(ctx, { u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, colours, map, actors, light, room, outdoors ? { water: lit ? this.water : 'calm', lit: brightness, now } : null, outdoors);
       this.drawLight(ctx, light);
@@ -601,12 +622,55 @@ export class DepthView {
     return this.card.draw(ctx, { u8, u16, u32, ...hw, save: hw.wram + (u32[(hw.iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000 }, this.black, pixel, fade, now);
   }
 
+  /** What a battle is asking for, for the touch buttons. Null when we are not the ones drawing it. */
+  turn(): Turn | null {
+    if (!this.hw || !this.on || !this.solid3d || this.callback !== IN_BATTLE) return null;
+    const { u8, u16, u32 } = this, { iwram, wram, rom } = this.hw, arrow = this.battle.arrow, drawn = performance.now() - this.fought < 200, waits = [0, 2].map((n) => ({ n, what: ((u32[(iwram + CONTROLLERS + n * 4) >> 2] ?? 0) & ~1) - 0x08000000 }));
+    const party = (from: number): Ball[] => [0, 1, 2, 3, 4, 5].map((n) => { const at = (wram + from + n * MEMBER_SIZE) >> 1; return !u16[at + 0x58 / 2] ? 'none' : u16[at + 0x56 / 2] ? 'ready' : 'out'; });
+    // Only a trainer has a party to show. A wild Pokemon stands alone.
+    const kind = u32[(wram + BATTLE_KIND) >> 2] ?? 0, balls = { ours: party(OUR_PARTY), theirs: kind & 8 ? party(THEIR_PARTY) : [] };
+    const own = waits.find(({ what }) => what === ASKS_ACTION || what === ASKS_MOVE);
+    if (!own) {
+      const ask: Ask = waits.some(({ what }) => what === ASKS_TARGET) ? 'pad' : !drawn || !arrow ? 'tap' : arrow.left >= 180 && arrow.top < 112 ? 'yesno' : 'pad';
+      return { ask, cursor: ask === 'yesno' && arrow && arrow.top >= 80 ? 1 : 0, moves: [], drawn, balls, who: '', undo: false };
+    }
+    // With two Pokemon out, the buttons say whose turn it is, and the second one can hand the choice back to the first.
+    const who = kind & 1 ? words(u8, wram + BATTLERS + own.n * BATTLER_SIZE + 0x30, 10) : '';
+    if (own.what === ASKS_ACTION) return { ask: 'action', cursor: u8[wram + ACTION_CURSOR + own.n] ?? 0, moves: [], drawn, balls, who, undo: own.n === 2 };
+    const at = wram + BATTLERS + own.n * BATTLER_SIZE, extra = u8[at + 0x3b] ?? 0;
+    const moves = [0, 1, 2, 3].flatMap((i) => {
+      const id = u16[(at + 0x0c + i * 2) >> 1] ?? 0, about = rom + MOVES + id * MOVE_SIZE, base = u8[about + 4] ?? 0;
+      return id ? [{ name: words(u8, rom + MOVE_NAMES + id * MOVE_NAME, MOVE_NAME), type: u8[about + 2] ?? 0, pp: u8[at + 0x24 + i] ?? 0, most: base + Math.floor((base * 20 * ((extra >> (i * 2)) & 3)) / 100) }] : [];
+    });
+    return { ask: 'moves', cursor: u8[wram + MOVE_CURSOR + own.n] ?? 0, moves, drawn, balls, who, undo: false };
+  }
+
+  /** Puts the game's own arrow on a choice, ready for A. */
+  point(cursor: number): void {
+    const { iwram, wram } = this.hw as Hardware;
+    for (const n of [0, 2]) {
+      const what = ((this.u32[(iwram + CONTROLLERS + n * 4) >> 2] ?? 0) & ~1) - 0x08000000, at = what === ASKS_ACTION ? ACTION_CURSOR : what === ASKS_MOVE ? MOVE_CURSOR : 0;
+      if (at) { this.u8[wram + at + n] = cursor; return; }
+    }
+  }
+
+  set besideFight(to: Battle['apart']) { this.battle.apart = to; }
+
   /** The map stays loaded during a battle, so it can be drawn again behind the fighters. */
   private drawBattle(ctx: CanvasRenderingContext2D): boolean {
     const { u8, u16, u32 } = this, hw = this.hw as Hardware, type = u8[hw.wram + MAP_TYPE] ?? 0, outdoors = OUTDOORS.has(type);
     const terrain = outdoors ? 'field' : type === UNDERGROUND ? 'cave' : type === UNDERWATER ? 'deep' : 'room', map = this.savedMap();
     if (!map) return false;
-    const now = performance.now(), light = this.sky.update(now, outdoors), { pan, zoom, shakeX, shakeY } = this.battle.camera(now), memory = { u8, u16, ...hw };
+    const now = this.fought = performance.now(), light = this.sky.update(now, outdoors), { pan, zoom, shakeX, shakeY } = this.battle.camera(now), memory = { u8, u16, ...hw };
+    if (this.modelled() && this.attempt((d) => d.fight({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, light, { pan, zoom, shake: shakeX }, this.battle.fade(memory), now))) {
+      this.solid = true;
+      ctx.clearRect(0, 0, this.out.width, this.out.height);
+      ctx.save();
+      ctx.translate(shakeX, shakeY);
+      this.battle.draw(ctx, memory, this.colours(), (bg, x, y) => this.pixel(bg, x, y), light.tint, now);
+      ctx.restore();
+      return true;
+    }
     ctx.save();
     ctx.translate(shakeX, shakeY);
     this.world.stage(ctx, { u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, terrain, light, pan, zoom, now);
@@ -624,6 +688,21 @@ export class DepthView {
     this.battle.draw(ctx, memory, this.colours(), (bg, x, y) => this.pixel(bg, x, y), light.tint, now);
     ctx.restore();
     return true;
+  }
+
+  /** Draws the solid world. If it cannot, the normal view draws this same picture instead. */
+  private attempt(draw: (d: Diorama) => void): boolean {
+    const d = this.diorama;
+    if (!d) return false;
+    try { draw(d); } catch (e) { console.error(e); d.failed = true; }
+    return !d.failed;
+  }
+
+  /** True in the places the HD test covers. */
+  private modelled(): boolean {
+    if (!this.diorama?.ready) return false;
+    const { iwram, wram } = this.hw as Hardware, save = (this.u32[(iwram + SAVE_POINTER) >> 2] ?? 0) - 0x02000000 + wram;
+    return MODELLED.has(`${this.u8[save + 4]}:${this.u8[save + 5]}`);
   }
 
   private savedMap(): MapView | null {

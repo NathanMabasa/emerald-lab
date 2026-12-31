@@ -18,7 +18,7 @@
       <canvas aria-hidden="true"></canvas>
       <div class="progress"><p class="step"></p><div role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100"><i></i></div></div>
     </section>
-    <main id="stage" data-filter="sharp"><canvas id="screen" width="240" height="160" tabindex="0" aria-label="Game screen"></canvas><canvas id="view" hidden></canvas></main>
+    <main id="stage" data-filter="sharp"><canvas id="screen" width="240" height="160" tabindex="0" aria-label="Game screen"></canvas><canvas id="scene" aria-hidden="true" hidden></canvas><canvas id="view" hidden></canvas><section id="bout" aria-label="Battle" hidden></section></main>
     <div id="pad" role="group" aria-label="Game controls">
       <div class="steer" data-zone="steer"><div class="cross" data-part-of-pad="cross"><svg viewBox="0 0 120 120" aria-hidden="true">
         <defs>
@@ -62,7 +62,7 @@
       <section class="for-title">
         <h2>Game</h2>
         <div class="line"><span>Speed</span><select id="speed"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option></select></div>
-        <div class="line"><span>View</span><select id="camera"><option value="3d">3D</option><option value="depth">Flat</option><option value="classic">Classic</option></select></div>
+        <div class="line"><span>View</span><select id="camera"><option value="3d">3D</option><option value="hd">HD test</option><option value="depth">Flat</option><option value="classic">Classic</option></select></div>
         <div class="line"><span>Look</span><select id="look"><option value="game">Original</option><option value="black">New</option></select></div>
         <div class="line alone"><span>Time</span><select id="time"><option value="auto">Real</option><option value="7">Dawn</option><option value="12">Day</option><option value="18">Dusk</option><option value="23">Night</option></select></div>
         <div class="line"><span>Picture</span><select id="filter"><option value="sharp">Sharp</option><option value="soft">Soft</option><option value="lcd">Retro</option></select></div>

@@ -2,7 +2,9 @@ import './style.css';
 import type mGBA from '@thenick775/mgba-wasm';
 import type { mGBAEmulator } from '@thenick775/mgba-wasm';
 import { Black } from './black';
+import { Bout } from './bout';
 import { DepthView } from './depth';
+import type { Diorama } from './diorama';
 import { Online } from './online';
 import { letter } from './letters';
 import { careful, choices, when } from './settings';
@@ -191,11 +193,27 @@ function applyInput(): void {
 
 /** Presses a button for the player: long enough for the game to notice, then a rest so the next press is a new one. */
 let tapping = false;
-function tap(b: Button): void {
+function tap(b: Button, then?: () => void): void {
   if (tapping) return;
   tapping = true;
   gba?.buttonPress(b);
-  setTimeout(() => { gba?.buttonUnpress(b); setTimeout(() => { tapping = false; }, 90); }, 70);
+  setTimeout(() => { gba?.buttonUnpress(b); setTimeout(() => { tapping = false; then?.(); }, 90); }, 70);
+}
+
+const bout = new Bout($('bout'), ({ button, cursor, up }) => {
+  if (tapping || loading.up || page.sheet) return;
+  if (cursor !== undefined) camera.point(cursor);
+  if (up) tap('Up', () => { if (camera.turn()?.ask === 'yesno') tap('A'); }); else tap(button);
+});
+const sideways = matchMedia('(orientation: landscape)');
+/** On a touch screen held sideways, a battle swaps the cross and buttons for choices you tap. */
+function askTurn(): void {
+  const turn = page.touch && sideways.matches && running && !loading.up ? camera.turn() : null, ask = turn?.ask ?? '';
+  camera.besideFight = turn && turn.ask !== 'pad' ? bout : null;
+  bout.show(turn);
+  if (ask === (page.bout ?? '')) return;
+  if (!page.bout || !ask || ask === 'pad' || page.bout === 'pad') letGo();
+  if (ask) page.bout = ask; else delete page.bout;
 }
 
 /** Buttons held while the screen changes belong to the screen before. */
@@ -554,7 +572,7 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean, where: typeo
   if (!black.ready) { missing ||= Boolean(app) || look.art === 'black'; look.art = 'game'; }
   showLook();
   emerald = info.code === 'BPEE' && supportsHero(rom);
-  if (emerald && !lettered) { lettered = true; letter($('sheet'), rom); letter($('options'), rom); }
+  if (emerald && !lettered) { lettered = true; letter($('sheet'), rom); letter($('options'), rom); letter($('bout'), rom); }
   const own = `${info.code || 'GAME'}-${info.sha1.slice(0, 8)}`, name = `${own}${away ? '-online' : ''}.gba`, other = `${own}${away ? '' : '-online'}.gba`;
   await new Promise<void>((done) => { m.uploadRom(new File([rom], name), done); });
   const { gamePath, savePath, autosave } = m.filePaths(), found = resume && !cartridge && m.FS.analyzePath(`${autosave}/${name.replace('.gba', '_auto.ss')}`).exists;
@@ -672,7 +690,8 @@ for (const n of SLOTS) {
 function showSlots(): void {
   const times = slotTimes();
   [...slots.children].forEach((row, k) => {
-    const n = k + 1, has = filled(n), at = times[n], note = row.querySelector('small'), [save, load] = row.querySelectorAll('button');
+    const n = k + 1, has = filled(n), at = times[n]; row.toggleAttribute('data-empty', !has);
+    const note = row.querySelector('small'), [save, load] = row.querySelectorAll('button');
     if (note) note.textContent = !has ? 'Empty' : at ? when(at) : 'Saved';
     if (save) save.disabled = !running || camera.opening;
     if (load) load.disabled = !has;
@@ -692,6 +711,20 @@ $('stage').addEventListener('pointerdown', (e) => {
   const { chooser, start: menu, starter } = camera, asking = chooser.open ? chooser : starter.open ? starter : menu.open ? menu : null;
   if (asking && !loading.up) asking.touch((e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height);
 });
+/** Two fingers on the picture itself, or the wheel on a Mac, bring the solid world nearer. Fingers on the buttons never count. */
+const pinch = new Map<number, [number, number]>();
+const spread = () => { const [a, b] = [...pinch.values()]; return a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : 0; };
+const nearer = (by: number) => { if (camera.solid && camera.diorama) camera.diorama.zoom = Math.min(2.2, Math.max(0.9, camera.diorama.zoom * by)); };
+const keepNear = () => { if (camera.diorama) localStorage.setItem('near', String(camera.diorama.zoom)); };
+$('stage').addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch' && pinch.size < 2 && !page.sheet) pinch.set(e.pointerId, [e.clientX, e.clientY]); });
+addEventListener('pointermove', (e) => {
+  if (!pinch.has(e.pointerId)) return;
+  const before = spread();
+  pinch.set(e.pointerId, [e.clientX, e.clientY]);
+  if (before > 20) nearer(spread() / before);
+});
+for (const end of ['pointerup', 'pointercancel'] as const) addEventListener(end, (e) => { if (pinch.size > 1) keepNear(); pinch.delete(e.pointerId); });
+$('stage').addEventListener('wheel', (e) => { if (!camera.solid) return; e.preventDefault(); nearer(Math.exp(-e.deltaY * 0.002)); keepNear(); }, { passive: false });
 /** On a phone the panel covers the game, so the game waits behind it. It holds everything on the title screen, and only the saves during a story. */
 let waiting = false;
 function options(part: 'title' | 'rest' | null): void {
@@ -704,6 +737,7 @@ function options(part: 'title' | 'rest' | null): void {
   if (!wait && waiting && !paused) gba?.resumeGame();
   waiting = wait;
   touch.clear();
+  pinch.clear();
 }
 $('options').addEventListener('click', () => { options(page.sheet ? null : 'rest'); canvas.focus(); });
 if (app) { page.app = page.touch = app; $('status').textContent = ''; document.title = 'Emerald'; }
@@ -743,7 +777,50 @@ async function backToTitle(): Promise<void> {
   await restart?.();
 }
 
-$<HTMLSelectElement>('camera').addEventListener('change', (e) => { const v = (e.currentTarget as HTMLSelectElement).value; camera.on = v !== 'classic'; camera.solid3d = v === '3d'; canvas.focus(); });
+const viewChoice = $<HTMLSelectElement>('camera'), scene = $<HTMLCanvasElement>('scene');
+let diorama: Promise<Diorama> | null = null;
+/** Marks that HD is being tried. If the phone runs out of memory and ends the game, the mark is still there and the next start is in normal 3D. */
+const TRYING = 'hd-trying', PROVEN = 1200;
+let proven = 0, hdNews = '';
+/** The solid world is only fetched when it is first asked for, so everyone else's game opens as fast as before. */
+async function showView(): Promise<void> {
+  const v = viewChoice.value, hd = v === 'hd';
+  camera.on = v !== 'classic';
+  camera.solid3d = v === '3d' || hd;
+  localStorage.setItem('view', hd ? 'hd' : '');
+  if (!hd) { camera.diorama = null; localStorage.removeItem(TRYING); proven = 0; return; }
+  if (!diorama) localStorage.setItem(TRYING, '1');
+  try {
+    diorama ??= import('./diorama').then((m) => m.Diorama.open(scene));
+    const made = await diorama, near = Number(localStorage.getItem('near'));
+    if (near >= 0.9 && near <= 2.2) made.zoom = near;
+    if (viewChoice.value === 'hd') camera.diorama = made;
+  } catch { leaveHd(); }
+}
+function leaveHd(): void {
+  diorama = null;
+  camera.diorama = null;
+  localStorage.removeItem(TRYING);
+  if (viewChoice.value !== 'hd') return;
+  viewChoice.value = '3d';
+  viewChoice.dispatchEvent(new Event('change'));
+  hdNews = 'The HD test could not run on this device, so you have the normal 3D view.';
+}
+function watchHd(): void {
+  if (hdNews && camera.travelling && !loading.up) { camera.tell(hdNews); hdNews = ''; }
+  if (camera.diorama?.failed) { leaveHd(); return; }
+  if (!camera.solid || proven > PROVEN) return;
+  if (!proven) localStorage.setItem(TRYING, '1');
+  if (++proven > PROVEN) localStorage.removeItem(TRYING);
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) { localStorage.removeItem(TRYING); if (proven <= PROVEN) proven = 0; } });
+addEventListener('pagehide', () => localStorage.removeItem(TRYING));
+if (localStorage.getItem(TRYING)) {
+  for (const key of [TRYING, 'view', 'setting-camera']) localStorage.removeItem(key);
+  hdNews = 'The HD test stopped last time, so you are back in normal 3D.';
+}
+viewChoice.addEventListener('change', () => { void showView(); canvas.focus(); });
+if (localStorage.getItem('view') === 'hd') { viewChoice.value = 'hd'; void showView(); }
 $<HTMLSelectElement>('time').addEventListener('change', (e) => {
   const v = (e.currentTarget as HTMLSelectElement).value;
   camera.sky.hour = v === 'auto' ? 'auto' : Number(v);
@@ -765,6 +842,8 @@ for (const [id, name] of [['camera', 'View'], ['time', 'Time of day'], ['filter'
 let lostAt = 0, found = true, startedAt = Infinity;
 function drawView(): void {
   view.hidden = !(running && camera.draw());
+  scene.hidden = view.hidden || !camera.solid;
+  watchHd();
   // The original picture sits underneath, so keep it covered until the 3D view has found the game.
   const searching = running && camera.searching;
   if (!searching && camera.travelling) opened = false;
@@ -778,13 +857,14 @@ function drawView(): void {
   enter(performance.now());
   // Restarting Emerald by its own buttons would show a title that belongs to neither story.
   if (world === 'online' && home && !entering && !opening && camera.titled) { home = false; void restart?.().catch(report); }
+  askTurn();
   askStart();
   askWho();
   askStarter();
   dress();
   keepPlace();
   if (online.on) online.share(camera.travelling && !camera.starter.open && !camera.arriving ? camera.place() : null, performance.now());
-  const resting = String(running && (camera.resting || (world === 'online' && !home && !entering)));
+  const resting = String(running && (page.touch && app !== 'mac' ? world === 'online' && !home && !entering && !camera.story() : camera.resting || (world === 'online' && !home && !entering)));
   if (page.resting !== resting) page.resting = resting;
   camera.friend = online.friend;
   camera.sky.shared = world === 'online' ? SHARED_ZONE : null;

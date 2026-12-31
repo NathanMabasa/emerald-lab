@@ -13,7 +13,7 @@ const SIZES = [[[8, 8], [16, 16], [32, 32], [64, 64]], [[16, 8], [32, 8], [32, 1
 const SPRITES = 0x20630, SPRITE_SIZE = 0x44, SPRITE_COUNT = 64, STATUS = 0x4c;
 const MON_COLOURS = 0x303678, SHINY_COLOURS = 0x304438, NATIONAL_NUMBER = 0x31dc82, LAST_SPECIES = 411;
 const TEXT_TOP = 112, FAR_SIDE = [1, 3];
-const LOW_HEALTH = 0.25, THROW_STEPS = [2, 22, 48, 74], FIGHTER_TINT = 0.55;
+const LOW_HEALTH = 0.25, NEARER = 1.4, THROW_STEPS = [2, 22, 48, 74], FIGHTER_TINT = 0.55;
 
 interface Fighter { species: number; hp: number; max: number; asleep: boolean }
 interface Place { x: number; y: number; pa: number; pb: number; pc: number; pd: number; flip: boolean; tile: number; bank: number; alpha: number; caught: boolean }
@@ -32,6 +32,12 @@ export class Battle {
   private readonly stands: Stand[] = [];
   private readonly paints = new Map<number, Uint16Array>();
   private readonly figure = Object.assign(document.createElement('canvas'), { width: THROW.wide, height: 96 });
+
+  /** Set on touch screens, where the health boxes and the words are drawn away from the fighters. */
+  apart: { theirs: HTMLCanvasElement; ours: HTMLCanvasElement; words: HTMLCanvasElement } | null = null;
+  private readonly aside = Object.assign(document.createElement('canvas'), { width: W, height: H });
+  private hud: Uint32Array | null = null;
+  get arrow(): { left: number; top: number } | null { return this.panels.arrow; }
 
   constructor(private readonly black: Black, private readonly look: Look) {}
 
@@ -68,11 +74,13 @@ export class Battle {
     const allowed = this.windows(m, display), blend = m.u16[io + 40] ?? 0, amounts = m.u16[io + 41] ?? 0;
     const soft = ((blend >> 6) & 3) === 1, front = Math.min(16, amounts & 31) / 16;
     this.panels.begin();
+    this.panels.light = this.apart !== null;
+    const beside = this.apart ? new ImageData(W, H) : null, hud = this.hud = beside && new Uint32Array(beside.data.buffer);
     const layers = [0, 1, 2].filter((bg) => display & (0x100 << bg)).map((bg) => ({ bg, priority: (m.u16[io + 4 + bg] ?? 0) & 3 }));
     for (let priority = 3; priority >= 0; priority--) {
       for (const { bg } of layers.filter((l) => l.priority === priority).reverse()) {
         const alpha = soft && blend & (1 << bg) ? front : 1;
-        if (bg === 0) { this.panels.text((x, y) => pixel(0, x, y), allowed, colours, (i, c) => { if (c) this.put(px, i, c, c >>> 24 === 255 ? alpha : 0.92); }); continue; }
+        if (bg === 0) { this.panels.text((x, y) => pixel(0, x, y), allowed, colours, (i, c) => { if (c) this.put(hud && i >= TEXT_TOP * W ? hud : px, i, c, c >>> 24 === 255 ? alpha : 0.92); }); continue; }
         for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
           const i = y * W + x;
           if (!((allowed[i] ?? 0) & (1 << bg))) continue;
@@ -83,11 +91,24 @@ export class Battle {
       if (display & 0x1000) this.sprites(g, px, m, colours, lit, priority, allowed, front, tint, now);
     }
     if (display & 0xe000) for (let i = 0; i < W * H; i++) if (!((allowed[i] ?? 0) & (1 << BACKDROP))) px[i] = (px[i] ?? 0) >>> 24 ? px[i] ?? 0 : 0xff000000;
-    this.panels.draw(g, now, this.fade(m));
+    this.panels.draw(g, now, this.fade(m), beside !== null);
+    if (beside && this.apart) this.settle(beside, this.apart);
     this.picture.getContext('2d')?.putImageData(this.image, 0, 0);
     g.imageSmoothingEnabled = false;
     g.drawImage(this.picture, 0, 0, W * SCALE, H * SCALE);
     this.drawDanger(g, now);
+  }
+
+  private settle(beside: ImageData, { theirs, ours, words }: NonNullable<Battle['apart']>): void {
+    this.aside.getContext('2d')?.putImageData(beside, 0, 0);
+    this.panels.lift(theirs, this.aside, false);
+    this.panels.lift(ours, this.aside, true);
+    if (words.width !== W * SCALE) { words.width = W * SCALE; words.height = (H - TEXT_TOP) * SCALE; }
+    const g = words.getContext('2d');
+    if (!g) return;
+    g.clearRect(0, 0, words.width, words.height);
+    g.imageSmoothingEnabled = false;
+    g.drawImage(this.aside, 0, TEXT_TOP, W, H - TEXT_TOP, 0, 0, words.width, words.height);
   }
 
   /** Draws a plain game screen in full, so the chosen hero can stand in it. Only used while that hero is showing. */
@@ -189,7 +210,7 @@ export class Battle {
         const pair = u8[vram + 0x10000 + tile * 32 + (sy & 7) * 4 + ((sx & 7) >> 1)] ?? 0, v = sx & 1 ? pair >> 4 : pair & 15;
         if (!v || !((allowed[dy * W + dx] ?? 0) & 0x10)) continue;
         const shown = paints[256 + ((c >> 12) << 4) + v] ?? 0, colour = skin ? this.panels.health(skin, v, shown, dx, dy, x0, y0) : shown;
-        if (colour) this.put(px, dy * W + dx, colour, alpha);
+        if (colour) this.put(skin && this.hud ? this.hud : px, dy * W + dx, colour, alpha);
         lowest = dy;
         from = Math.min(from, dx);
         to = Math.max(to, dx);
@@ -236,7 +257,7 @@ export class Battle {
     const key = `${found.dex}${found.shiny}`, stand = this.stands[at.bank];
     if (stand?.key !== key || bottom > stand.bottom) this.stands[at.bank] = { key, bottom };
     const feet = (this.stands[at.bank]?.bottom ?? bottom) - 32, wide = figure.right - figure.left, tall = figure.bottom - figure.top;
-    const size = Math.min(1, 74 / tall), lift = back ? 3 : 0;
+    const near = back && this.apart, size = Math.min(1, 74 / tall) * (near ? NEARER : 1), lift = near ? -7 : back ? 3 : 0;
     const f = at.caught ? undefined : this.fighters[at.bank], weak = f && f.max && f.hp / f.max <= LOW_HEALTH, pace = f?.asleep ? 1100 : weak ? 260 : 520;
     const breath = f?.hp === 0 ? 0 : Math.sin(now / pace + at.bank * 1.9), sway = f?.asleep || f?.hp === 0 ? 0 : Math.sin(now / (pace * 2.3) + at.bank) * 0.02;
     const lit = this.effects(full, colours.subarray(row, row + 16), figure, tint);
@@ -251,7 +272,7 @@ export class Battle {
       g.fill();
     }
     // A fainting fighter is wiped away from the feet up, so hide whatever the game has already removed.
-    if (bottom - 32 < feet - 2) { g.beginPath(); g.rect(-96, -160, 192, 160 + bottom - 32); g.clip(); }
+    if (bottom - 32 < feet - 2) { g.beginPath(); g.rect(-96, -160, 192, 160 + feet - lift - (feet - bottom + 32) * (near ? NEARER : 1)); g.clip(); }
     g.translate(middle, feet - lift);
     g.transform(1, 0, sway, 1 + breath * 0.022, 0, 0);
     g.scale(size, size);

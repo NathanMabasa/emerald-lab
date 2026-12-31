@@ -22,7 +22,7 @@ struct GameFiles: Sendable {
     static let limit = 1024 * 1024
     private static let keepOldAfter: TimeInterval = 600
     private static let types = [
-        "html": "text/html; charset=utf-8", "js": "text/javascript", "css": "text/css", "wasm": "application/wasm",
+        "html": "text/html; charset=utf-8", "js": "text/javascript", "css": "text/css", "wasm": "application/wasm", "png": "image/png",
     ]
     private let game: URL
     private let saves: URL

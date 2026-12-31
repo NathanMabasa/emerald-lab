@@ -59,6 +59,21 @@ const STAND = 1.5;
 type Kind = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; // flat, foliage, small object, building, room wall, furniture, empty space outside a room, fence, hedge
 const OBJECT = 2, BUILDING = 3, ROOM_WALL = 4, FURNITURE = 5, VOID = 6, RAIL = 7, RAIL_H = 15, POST_GAP = 8, HEDGE = 8, HEDGE_H = 9, TALLEST_WALL = 3, TOP = 1, SIDE = 2, EVERYWHERE = 24, RARE = 4, HOT_SPRING = 0x28, ESCALATORS = new Set([0x6a, 0x6b]), DARK_CORNER = 24, SLANT = 6;
 const ROOM_LIGHT = { sx: 2, sy: 3, shadow: 0.24 };
+/** A map as a solid model needs it, measured in squares. The model reaches MARGIN squares past the map on every side. */
+export interface Blueprint {
+  key: string; left: number; top: number; wide: number; tall: number;
+  /** The soft ground, FINE times as sharp as the game's, and everything that stands up, at the game's own size. */
+  ground: HTMLCanvasElement; upright: HTMLCanvasElement;
+  plants: { kind: 'tree' | 'sapling' | 'tuft' | 'flower' | 'bush'; x: number; z: number }[];
+  houses: { x: number; top: number; end: number; front: number; eaves: number }[][];
+  props: { x: number; top: number; end: number }[];
+  ledges: { x: number; z: number; dx: number; dz: number }[];
+  swatches: Record<'lawn' | 'path', HTMLCanvasElement>;
+  tree: HTMLCanvasElement | null;
+  /** The game's own tall grass and flowers, without the ground behind them. */
+  tuft: HTMLCanvasElement; flower: HTMLCanvasElement;
+}
+const TALL_GRASS_ID = 13, FLOWER_ID = 4, MARGIN = 6, LEDGES = new Map([[0x38, [1, 0]], [0x39, [-1, 0]], [0x3a, [0, -1]], [0x3b, [0, 1]]] as const);
 interface Plan { village: boolean; key: string; settled: boolean; kind: Uint8Array; floor: number; wall: number; cornered: boolean; lifted: Uint8Array; gym: Uint8Array; afloat: Uint8Array; sea: number; lawn: number; front: Int16Array; eaves: Int16Array; beneath: Uint16Array; leafy: (id: number) => boolean }
 interface Item { foot: number; draw: (g: CanvasRenderingContext2D) => void; shade?: (g: CanvasRenderingContext2D) => void; hides?: (x: number, y: number) => boolean; house?: { c: number; from: number; to: number }; body?: () => [number, number] }
 
@@ -548,6 +563,77 @@ export class World {
     }));
   }
 
+  /** Changes whenever the map or anything on it does. */
+  mapKey(memory: Memory, map: MapView): string {
+    let sum = 0;
+    for (let i = 0; i < map.width * map.height; i++) sum = (Math.imul(sum, 31) + (memory.u16[(memory.wram + map.data + i * 2) >> 1] ?? 0)) | 0;
+    return `${memory.u32[(memory.wram + MAP_HEADER) >> 2]}:${sum}`;
+  }
+
+  /** Sorts a whole outdoor map into ground, plants, houses and objects, using the cartridge's own artwork so a fading screen changes nothing. */
+  blueprint(memory: Memory, map: MapView): Blueprint {
+    this.m = memory;
+    const stored = this.fromCartridge();
+    this.m = { ...memory, stored };
+    this.colours = stored.colours;
+    const plan = this.survey(map, false), { width: w, height: h } = map, left = -MARGIN, top = -MARGIN, wide = w + MARGIN * 2, tall = h + MARGIN * 2;
+    plan.settled = true;
+    const ground = canvas(wide * 16 * FINE, tall * 16 * FINE), upright = canvas(wide * 16, tall * 16), g = ground.getContext('2d'), u = upright.getContext('2d', { willReadFrequently: true }), art = artwork();
+    if (g) g.imageSmoothingEnabled = false;
+    this.unlit = true;
+    for (let y = 0; y < tall; y += ROWS) for (let x = 0; x < wide; x += COLS) {
+      this.build(art, { ...map, heroX: left + x - BORDER + LEFT, heroY: top + y - BORDER + UP }, { tint: [255, 255, 255], dark: 0, shadow: 0, sx: 0, sy: 0, lamp: 0 }, false, true);
+      g?.drawImage(this.turf, x * 16 * FINE, y * 16 * FINE);
+      g?.drawImage(art.ground, x * 16 * FINE, y * 16 * FINE, TW * FINE, TH * FINE);
+      u?.drawImage(art.solid, x * 16, y * 16);
+    }
+    this.unlit = false;
+    const id = (x: number, y: number) => this.cell(map, x, y) & 0x3ff, inside = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h, kind = (x: number, y: number): number => (inside(x, y) ? plan.kind[y * w + x] ?? 0 : plan.leafy(id(x, y)) ? 1 : 0);
+    const plants: Blueprint['plants'] = [], props: Blueprint['props'] = [], ledges: Blueprint['ledges'] = [], houses: Blueprint['houses'] = [], { meadow } = this;
+    for (let y = top; y < top + tall; y++) for (let x = left; x < left + wide; x++) {
+      const own = id(x, y), root = meadow.rooted(own, id(x - 1, y), id(x, y + 1)), wooded = kind(x, y) === 1, way = LEDGES.get(this.behaviour(own) as 0x38);
+      if (way) ledges.push({ x, z: y, dx: way[0], dz: way[1] });
+      if (root) plants.push({ kind: 'tree', x: x + root.middle, z: y + root.foot - 0.5 });
+      else if (this.sapling(own)) { if (wooded || !(this.sapling(id(x, y + 1)) && kind(x, y + 1) === 1)) plants.push({ kind: 'sapling', x: x + 0.5, z: y + 0.6 }); }
+      else if (meadow.isTuft(own)) plants.push({ kind: 'tuft', x: x + 0.5, z: y + 0.5 });
+      else if (meadow.isFlower(own)) plants.push({ kind: 'flower', x: x + 0.5, z: y + 0.5 });
+      else if (wooded && !meadow.isTreePart(own) && !meadow.isLedge(own) && !meadow.isPlain(own, this.numbers)) plants.push({ kind: 'bush', x: x + 0.5, z: y + 0.5 });
+      if (![OBJECT, RAIL, HEDGE].includes(kind(x, y)) || kind(x, y - 1) === kind(x, y)) continue;
+      let end = y + 1;
+      while (kind(x, end) === kind(x, y)) end++;
+      props.push({ x, top: y, end });
+    }
+    const seen = new Uint8Array(w * h);
+    for (let start = 0; start < w * h; start++) {
+      if (seen[start] || plan.kind[start] !== BUILDING) continue;
+      const squares = [start];
+      seen[start] = 1;
+      for (const i of squares) for (const j of [i % w ? i - 1 : -1, i % w < w - 1 ? i + 1 : -1, i - w, i + w]) if (plan.kind[j] === BUILDING && !seen[j]) { seen[j] = 1; squares.push(j); }
+      houses.push([...new Set(squares.map((i) => i % w))].sort((a, b) => a - b).map((x) => {
+        const rows = squares.filter((i) => i % w === x).map((i) => Math.floor(i / w)), end = Math.max(...rows) + 1, front = plan.front[(end - 1) * w + x] || end;
+        return { x, top: Math.min(...rows), end, front, eaves: plan.eaves[(end - 1) * w + x] || front - WALL };
+      }));
+    }
+    const lifted = (from: number) => {
+      const image = new ImageData(16, 16), to = canvas(16, 16), px = new Uint32Array(image.data.buffer);
+      const paints = this.numbers(from), open = [...paints.keys()].filter((i) => i < 16 || i % 16 === 0 || i % 16 === 15), outside = new Set<number>();
+      // Light leaves share a colour with the lawn, so only lawn that reaches in from the edge is left out.
+      while (open.length) {
+        const i = open.pop() as number;
+        if (i < 0 || i > 255 || outside.has(i) || !(meadow.ground[paints[i] ?? 0] || !paints[i])) continue;
+        outside.add(i);
+        open.push(i - 16, i + 16, ...(i % 16 ? [i - 1] : []), ...(i % 16 < 15 ? [i + 1] : []));
+      }
+      paints.forEach((c, i) => { if (c && !outside.has(i)) px[i] = this.colours[c] ?? 0; });
+      to.getContext('2d')?.putImageData(image, 0, 0);
+      return to;
+    };
+    return { key: this.mapKey(memory, map), tuft: lifted(TALL_GRASS_ID), flower: lifted(FLOWER_ID), left, top, wide, tall, ground, upright, plants, houses, props, ledges, swatches: { lawn: meadow.swatch('lawn'), path: meadow.swatch('path') }, tree: meadow.tree?.image ?? null };
+  }
+
+  /** Set while drawing for a solid model, which casts real light of its own. */
+  private unlit = false;
+
   /** Lifts everyone who is on a deck, a bridge or a ladder. */
   private climb(map: MapView, actors: Actor[]): Actor[] {
     const { u8, u32, wram } = this.m, set = this.tileset(512).set - this.m.rom;
@@ -782,7 +868,7 @@ export class World {
     const eavesOf = (c: number, r: number, end: number) => { const row = plan.eaves[(firstY + Math.min(end - 1, r + 1)) * map.width + firstX + c] ?? 0; return row ? row - firstY : null; };
     const liftOf = (c: number, end: number) => (plan.gym[(firstY + end - 1) * map.width + firstX + c] ? GYM_LIFT : 1);
     this.glows = [];
-    if (soft) for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS; r++) {
+    if (soft && !this.unlit) for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS; r++) {
       if (kindAt(c, r) !== BUILDING) continue;
       let end = r + 1;
       while (end < ROWS && kindAt(c, end) === BUILDING) end++;

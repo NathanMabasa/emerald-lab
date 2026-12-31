@@ -2,7 +2,8 @@
 const W = 240, H = 160, SCALE = 4, TEXT_TOP = 112;
 const WHITE = 0xfffaf6f2, CURSOR = 0xffffc45a, TRACK = 0xff3d3029;
 // The experience bar is the last three rows of our own, taller health box.
-const EXP_ROW = 34, EXP_LABEL = 0xff00e7ff;
+const EXP_ROW = 34, EXP_LABEL = 0xff00e7ff, EXP_DARK = 0xff8a5a10;
+const DARK = 0xff4a3f38;
 const OURS = '#4aa8ff', THEIRS = '#ff5d6c';
 // Two colours that together identify each of the game's health box palettes.
 const BOX_MARK: readonly [number, number] = [0x6fff, 0x00e4], BAR_MARK: readonly [number, number] = [0x7fff, 0x3edf];
@@ -16,6 +17,30 @@ export class Panels {
   private cursor: Box | null = null;
   private shown = { x: 0, y: 0, at: 0 };
 
+  /** Where the arrow is, in the game's own pixels. */
+  get arrow(): { left: number; top: number } | null { return this.cursor; }
+
+  /** Draws one side's health boxes on a canvas of their own, one under the other. */
+  lift(to: HTMLCanvasElement, from: HTMLCanvasElement, ours: boolean): void {
+    const boxes = [...this.boxes].filter(([key, b]) => key.startsWith('ours') === ours && b.right - b.left > 80).map(([, b]) => b).sort((a, b) => a.top - b.top), g = to.getContext('2d');
+    const wide = Math.max(0, ...boxes.map((b) => b.right - b.left)), tall = boxes.reduce((sum, b) => sum + b.bottom - b.top + 4, 0);
+    to.hidden = !boxes.length;
+    if (!g || !boxes.length) return;
+    if (to.width !== wide * SCALE || to.height !== tall * SCALE) { to.width = wide * SCALE; to.height = tall * SCALE; to.style.setProperty('--wide', String(wide)); }
+    g.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+    g.clearRect(0, 0, wide, tall);
+    g.imageSmoothingEnabled = false;
+    let y = 2;
+    for (const b of boxes) {
+      const w = b.right - b.left, h = b.bottom - b.top;
+      g.drawImage(from, b.left, b.top, w, h, 0, y, w, h);
+      y += h + 4;
+    }
+  }
+
+  /** Set when the boxes sit on light plates, which need dark words. */
+  light = false;
+
   begin(): void { this.boxes = new Map(); this.strip = null; this.cursor = null; }
 
   skin(u16: Uint16Array, unfadedRow: number): Skin {
@@ -25,14 +50,15 @@ export class Panels {
 
   /** The colour to use for one pixel of a health box, or 0 to let the panel show through. */
   health(skin: Skin, v: number, colour: number, x: number, y: number, spriteX: number, spriteY: number): number {
-    if (skin === 'bar') return v === 1 || v === 3 || v === 6 ? 0 : v === 2 || v === 4 ? 0xff6b5a4f : v === 5 ? TRACK : colour;
+    if (skin === 'bar') return v === 1 || v === 3 || v === 6 ? (this.light ? TRACK : 0) : v === 2 || v === 4 ? 0xff6b5a4f : v === 5 ? TRACK : colour;
     if (v !== 6) {
       const key = `${spriteX + 32 < W / 2 ? 'theirs' : 'ours'}${spriteY}`, b = this.boxes.get(key);
       if (b) { b.left = Math.min(b.left, x); b.right = Math.max(b.right, x + 1); b.top = Math.min(b.top, y); b.bottom = Math.max(b.bottom, y + 1); }
       else this.boxes.set(key, { left: x, right: x + 1, top: y, bottom: y + 1 });
     }
-    if (y - spriteY >= EXP_ROW && (v === 3 || v === 4)) return v === 4 && y - spriteY === EXP_ROW ? EXP_LABEL : TRACK;
-    return v === 1 ? WHITE : v >= 9 ? colour : 0;
+    if (y - spriteY >= EXP_ROW && (v === 3 || v === 4)) return v === 4 && y - spriteY === EXP_ROW ? (this.light ? EXP_DARK : EXP_LABEL) : TRACK;
+    if (this.light && v >= 9 && (colour & 255) > 200 && ((colour >> 8) & 255) > 180 && ((colour >> 16) & 255) < 110) return EXP_DARK;
+    return v === 1 ? (this.light ? DARK : WHITE) : v >= 9 ? colour : 0;
   }
 
   /** Recolours the text layer. Returns the new pixels, with everything that was only box or frame left out. */
@@ -60,7 +86,8 @@ export class Panels {
     }
   }
 
-  draw(g: CanvasRenderingContext2D, now: number, fade: number): void {
+  draw(g: CanvasRenderingContext2D, now: number, fade: number, apart = false): void {
+    if (apart) return;
     g.save();
     g.scale(SCALE, SCALE);
     for (const [key, b] of this.boxes) this.box(g, b, key.startsWith('ours'));
