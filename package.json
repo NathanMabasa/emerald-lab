@@ -13,9 +13,12 @@
     "app": "npm run build && node scripts/app.mjs"
   },
   "dependencies": {
-    "@thenick775/mgba-wasm": "2.7.1"
+    "@thenick775/mgba-wasm": "2.7.1",
+    "three": "^0.188.0"
   },
   "devDependencies": {
+    "@types/three": "^0.188.0",
+    "meshoptimizer": "^1.3.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.5"
   }
