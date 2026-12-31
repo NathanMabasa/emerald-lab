@@ -746,6 +746,8 @@ function options(part: 'title' | 'rest' | null): void {
   pinch.clear();
 }
 $('options').addEventListener('click', () => { options(page.sheet ? null : 'rest'); canvas.focus(); });
+// Left to itself, iOS zooms the whole page on a stray pinch or double tap, and nothing on screen brings it back.
+if (app) document.querySelector('meta[name=viewport]')?.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover');
 if (app) { page.app = page.touch = app; $('status').textContent = ''; document.title = 'Emerald'; }
 if (app === 'mac') page.controller = 'true';
 if (matchMedia('(pointer: coarse)').matches) page.touch = 'true';
