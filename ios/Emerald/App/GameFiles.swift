@@ -62,8 +62,11 @@ struct GameFiles: Sendable {
         guard method == "GET" else { return Answer(status: 405) }
         let file = game.appendingPathComponent(path == "/" ? "index.html" : path).standardizedFileURL
         guard file.path.hasPrefix(game.path + "/") else { return Answer(status: 404) }
-        if let need = needs.first(where: { path == "/art/" + $0.name }), !FileManager.default.fileExists(atPath: file.path) { return read(own.appendingPathComponent(need.name)) }
-        return read(file)
+        if let need = needs.first(where: { path == "/art/" + $0.name }), !FileManager.default.fileExists(atPath: file.path) {
+            // Safe to map because take() only ever replaces these files by renaming a finished copy over them.
+            return read(own.appendingPathComponent(need.name), options: .mappedIfSafe)
+        }
+        return read(file, options: .mappedIfSafe)
     }
 
     /// What the player still has to bring. A copy that was damaged, or belongs to an older version of the app, counts as missing.
@@ -91,8 +94,8 @@ struct GameFiles: Sendable {
         name.wholeMatch(of: #/BPEE-[0-9a-f]{8}(\.ss[0-9]|(-online)?(_auto\.ss|\.sav)|-online_(lost|last)\.ss)|emerald-(modded|online)\.sav|hero\.json/#) != nil
     }
 
-    private func read(_ file: URL) -> Answer {
-        guard let data = try? Data(contentsOf: file) else { return Answer(status: 404) }
+    private func read(_ file: URL, options: Data.ReadingOptions = []) -> Answer {
+        guard let data = try? Data(contentsOf: file, options: options) else { return Answer(status: 404) }
         return Answer(data: data, type: Self.types[file.pathExtension] ?? "application/octet-stream")
     }
 

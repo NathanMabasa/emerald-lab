@@ -22,24 +22,55 @@ final class Host: NSObject, WKNavigationDelegate, UIDocumentPickerDelegate {
     private var game: WKWebView?
     private var trouble: UIView?
     private var endings: [Date] = []
+    /// Counts calls to open(), so a slow file check from an earlier call cannot open a second page.
+    private var opening = 0
     private static let remembered = "needs-server"
 
     override init() {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(wake), name: UIApplication.willEnterForegroundNotification, object: nil)
+        _ = ProcessInfo.processInfo.thermalState
+        for name in [ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(phoneChanged), name: name, object: nil)
+        }
         open()
     }
 
-    @objc private func wake() { server?.wake(); online.wake() }
+    /// Tells the game how warm the phone is and whether it is saving battery, so the game can ease off before iOS slows it down.
+    private func tellPhone() {
+        let info = ProcessInfo.processInfo
+        let heat = switch info.thermalState {
+        case .nominal: 0
+        case .fair: 1
+        case .serious: 2
+        case .critical: 3
+        @unknown default: 2
+        }
+        log.notice("heat \(heat), saving battery: \(info.isLowPowerModeEnabled)")
+        game?.evaluateJavaScript("window.emeraldPhone = { heat: \(heat), saving: \(info.isLowPowerModeEnabled) }; null")
+    }
+
+    /// iOS posts these from a background thread, and the page may only be touched from the main one.
+    @objc nonisolated private func phoneChanged() { Task { @MainActor [weak self] in self?.tellPhone() } }
+
+    @objc private func wake() { server?.wake(); online.wake(); tellPhone() }
 
     private func open() {
         trouble?.removeFromSuperview()
         trouble = nil
         server?.stop()
         server = nil
-        let missing = files.missing()
-        guard missing.isEmpty else { return ask(for: missing) }
-        if UserDefaults.standard.bool(forKey: Self.remembered) { openFromServer() } else { openFromApp() }
+        servedPort = nil
+        online.port = nil
+        opening += 1
+        let attempt = opening, files = files
+        Task { [weak self] in
+            // Fingerprinting the player's files reads over 20 MB, which would hold up the screen on the main thread.
+            let missing = await Task.detached { files.missing() }.value
+            guard let self, attempt == self.opening else { return }
+            guard missing.isEmpty else { return ask(for: missing) }
+            if UserDefaults.standard.bool(forKey: Self.remembered) { openFromServer() } else { openFromApp() }
+        }
     }
 
     /// Says what happened and offers another go, so the player is never left with an empty screen.
@@ -118,10 +149,11 @@ final class Host: NSObject, WKNavigationDelegate, UIDocumentPickerDelegate {
         configuration.websiteDataStore = .nonPersistent()
         let view = show(configuration)
         server.start { [weak self, weak server] port in
-            self?.servedPort = port.map(Int.init)
-            self?.online.port = port.map(Int.init)
-            guard let port, let cookie = server?.cookie else {
-                self?.fail("the phone server did not start")
+            guard let self, let server, server === self.server, view === self.game else { return }
+            self.servedPort = port.map(Int.init)
+            self.online.port = port.map(Int.init)
+            guard let port, let cookie = server.cookie else {
+                self.fail("the phone server did not start")
                 return
             }
             configuration.websiteDataStore.httpCookieStore.setCookie(cookie) {
@@ -141,10 +173,62 @@ final class Host: NSObject, WKNavigationDelegate, UIDocumentPickerDelegate {
         configuration.allowsInlineMediaPlayback = true
         configuration.userContentController.addUserScript(
             WKUserScript(source: "window.emeraldApp = '\(device)';", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // Keep the shared web game's desktop controls out of the app.
+        let recovery = String(localized: "Emerald couldn’t continue. Close the app and open it again.")
+        guard let recoveryData = try? JSONEncoder().encode(recovery) else { return configuration }
+        let presentation = """
+        (() => {
+            const style = document.createElement('style');
+            style.textContent = 'header h1, header label, #details { display: none !important; }';
+            document.head.append(style);
+            const picker = document.getElementById('rom');
+            if (picker) picker.disabled = true;
+            const status = document.getElementById('status');
+            if (!status) return;
+            const update = () => {
+                const text = status.textContent;
+                if (text.startsWith('Open a .gba')) {
+                    status.textContent = '';
+                } else if (/\\b(rom|gba|mgba|emulator|cartridge|wasm|npm)\\b|WebAssembly|SharedArrayBuffer/i.test(text)) {
+                    console.error(text);
+                    status.textContent = \(String(decoding: recoveryData, as: UTF8.self));
+                }
+            };
+            new MutationObserver(update).observe(status, { childList: true, subtree: true, characterData: true });
+            update();
+        })();
+        """
+        configuration.userContentController.addUserScript(
+            WKUserScript(source: presentation, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        // The web game sets data-playing only after the emulator accepts the cartridge.
+        let loaded = String(localized: "Game loaded", comment: "Brief confirmation when the emulator starts playing.")
+        let message = (try? JSONEncoder().encode(loaded)).map { String(decoding: $0, as: UTF8.self) }
+        if let message {
+            let script = """
+            (() => {
+                const showLoaded = () => {
+                    if (document.body.dataset.playing !== 'true') return;
+                    observer.disconnect();
+                    const status = document.createElement('div');
+                    status.setAttribute('role', 'status');
+                    status.textContent = \(message);
+                    status.style.cssText = 'position:fixed;top:calc(env(safe-area-inset-top) + 12px);left:50%;transform:translateX(-50%);z-index:2147483647;pointer-events:none;background:#103b2f;color:white;padding:8px 16px;border-radius:16px;font:-apple-system-body;text-align:center';
+                    document.body.append(status);
+                    setTimeout(() => status.remove(), 2200);
+                };
+                const observer = new MutationObserver(showLoaded);
+                observer.observe(document.body, {attributeFilter: ['data-playing']});
+                showLoaded();
+            })();
+            """
+            configuration.userContentController.addUserScript(
+                WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
         return configuration
     }
 
     private func show(_ configuration: WKWebViewConfiguration) -> WKWebView {
+        game?.navigationDelegate = nil
         game?.removeFromSuperview()
         online.leave()
         configuration.userContentController.add(online, name: Online.name)
@@ -166,8 +250,9 @@ final class Host: NSObject, WKNavigationDelegate, UIDocumentPickerDelegate {
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
         view.becomeFirstResponder()
+        tellPhone()
         view.evaluateJavaScript("crossOriginIsolated") { [weak self] isolated, _ in
-            guard let self else { return }
+            guard let self, view === self.game else { return }
             guard let isolated = isolated as? Bool else { return fail("the page did not answer") }
             log.notice("loaded \(view.url?.scheme ?? "nothing", privacy: .public), isolated: \(isolated)")
             if server == nil {
@@ -186,6 +271,7 @@ final class Host: NSObject, WKNavigationDelegate, UIDocumentPickerDelegate {
 
     /// iOS ends the page when memory runs out. The game saves its place every ten seconds, so opening it again carries on.
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+        log.error("web page ended, restarting")
         online.leave()
         endings = endings.filter { $0.timeIntervalSinceNow > -120 } + [.now]
         if endings.count < 4 { view.reload() } else { fail("iOS keeps ending the game") }

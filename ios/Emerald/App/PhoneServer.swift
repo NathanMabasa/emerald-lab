@@ -38,7 +38,8 @@ final class PhoneServer: @unchecked Sendable {
             listener.stateUpdateHandler = { [weak self] state in
                 guard case .cancelled = state else { return }
                 listener.stateUpdateHandler = nil
-                self?.listen()
+                guard let self, self.port != nil, self.listener == nil else { return }
+                self.listen()
             }
             listener.cancel()
         }
@@ -123,7 +124,14 @@ final class PhoneServer: @unchecked Sendable {
     private func send(_ connection: NWConnection, _ answer: Answer) {
         var head = "HTTP/1.1 \(answer.status) \(answer.status < 300 ? "OK" : "No")\r\nConnection: close\r\n"
         for (name, value) in answer.headers where answer.status != 204 || name != "Content-Length" { head += "\(name): \(value)\r\n" }
-        connection.send(content: Data((head + "\r\n").utf8) + answer.data, isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
+        // Stream the header separately to avoid copying the entire game into a second buffer.
+        let header = Data((head + "\r\n").utf8)
+        connection.send(content: header, isComplete: answer.data.isEmpty, completion: .contentProcessed { error in
+            if error != nil || answer.data.isEmpty { connection.cancel() }
+        })
+        if !answer.data.isEmpty {
+            connection.send(content: answer.data, isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
+        }
     }
 }
 

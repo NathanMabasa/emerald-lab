@@ -56,7 +56,7 @@ final class Online: NSObject, WKScriptMessageHandler {
     /// Apple ends the connection while the app sleeps.
     func wake() {
         if let match, match.players.isEmpty { drop() }
-        guard wanted, match == nil else { return }
+        guard wanted, match == nil, GKLocalPlayer.local.isAuthenticated else { return }
         // A search that slept with the app may never answer, so it is started afresh.
         search?.cancel()
         search = nil
@@ -98,7 +98,7 @@ final class Online: NSObject, WKScriptMessageHandler {
 
     /// Keeps asking until the other player is there too. Playing goes on meanwhile.
     private func look() {
-        guard wanted, match == nil, search == nil else { return }
+        guard wanted, match == nil, search == nil, GKLocalPlayer.local.isAuthenticated, !GKLocalPlayer.local.isMultiplayerGamingRestricted else { return }
         search = Task { [weak self] in
             var wait = 2.0, failed = 0
             while !Task.isCancelled {
@@ -157,8 +157,8 @@ final class Online: NSObject, WKScriptMessageHandler {
             self.drop()
         })
         ask.addAction(UIAlertAction(title: "Play together", style: .default) { [weak self] _ in
-            UserDefaults.standard.set(friends + [friend.teamPlayerID], forKey: Self.known)
             guard let self, self.match === found else { return }
+            UserDefaults.standard.set(friends + [friend.teamPlayerID], forKey: Self.known)
             self.question = nil
             self.welcome()
         })
@@ -216,10 +216,10 @@ final class Online: NSObject, WKScriptMessageHandler {
 extension Online: GKMatchDelegate {
     nonisolated func match(_ match: GKMatch, didReceive data: Data, fromRemotePlayer player: GKPlayer) {
         guard data.count <= Self.longest, let text = String(data: data, encoding: .utf8) else { return }
-        guard inbox.put(text) else { return }
         let id = ObjectIdentifier(match)
+        guard inbox.put(text, for: id) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.beat) {
-            guard let newest = self.inbox.take(), self.current(id) != nil else { return }
+            guard let newest = self.inbox.take(for: id), self.current(id) != nil else { return }
             self.heard = .now
             self.spoke = true
             guard self.agreed else { return }
@@ -248,9 +248,14 @@ extension Online: GKMatchDelegate {
 /// Holds only the newest message until the game is ready for it, so a flood of them cannot pile up.
 private final class Inbox: @unchecked Sendable {
     private let lock = NSLock()
-    private var newest: String?
+    // A delayed delivery from a previous match must never consume a new player's update.
+    private var newest: [ObjectIdentifier: String] = [:]
 
-    /// True when nothing was waiting yet, and so a delivery has to be planned.
-    func put(_ text: String) -> Bool { lock.withLock { defer { newest = text }; return newest == nil } }
-    func take() -> String? { lock.withLock { defer { newest = nil }; return newest } }
+    func put(_ text: String, for id: ObjectIdentifier) -> Bool {
+        lock.withLock { newest.updateValue(text, forKey: id) == nil }
+    }
+
+    func take(for id: ObjectIdentifier) -> String? {
+        lock.withLock { newest.removeValue(forKey: id) }
+    }
 }
