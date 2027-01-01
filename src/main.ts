@@ -1,3 +1,4 @@
+import { CALM_FPS, Calm, Comfort, type Phone } from './comfort';
 import './style.css';
 import type mGBA from '@thenick775/mgba-wasm';
 import type { mGBAEmulator } from '@thenick775/mgba-wasm';
@@ -29,6 +30,7 @@ const pause = $<HTMLButtonElement>('pause');
 const slots = $('slots');
 const page = document.body.dataset;
 /** Set by the iPhone and Mac app before the page loads. */
+declare global { interface Window { emeraldPhone?: Phone } }
 const app = (window as { emeraldApp?: 'phone' | 'mac' }).emeraldApp;
 const say = (text: string, stay = false) => {
   const repeated = status.textContent === text && status.getAnimations().length > 0;
@@ -53,7 +55,7 @@ const PAD: readonly (readonly [number, Button])[] = [
 ];
 
 // The view looks for the game twice, because its memory can still move while a save opens. The cover stays up for both.
-const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200, AFTER_SAVE_MS = 1500, JOIN_MS = 60_000, ENTER_MS = 60_000, PLACED_MS = 400, SETTLE_MS = 6000, MOST_TRIES = 4, ALIVE_BEATS = 4, QUIT_MS = 3000, SURE_MS = 20_000;
+const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200, BUILT_BY = 30_000, AFTER_SAVE_MS = 1500, JOIN_MS = 60_000, ENTER_MS = 60_000, PLACED_MS = 400, SETTLE_MS = 6000, MOST_TRIES = 4, ALIVE_BEATS = 4, QUIT_MS = 3000, SURE_MS = 20_000;
 /** Online runs on South African time for everyone, wherever they are. It is two hours ahead of UTC all year. */
 const SHARED_ZONE = 2;
 /** How much faster the game runs while it is only getting somewhere behind the loading screen. */
@@ -720,7 +722,7 @@ function reach(key: string, steps = 0, stuck = 0, mine = ++aim): void {
   if (stuck > 1) { if (taps.find('words')) tap('A'); return; }
   const landed = (waited: number): void => {
     const moved = taps.mark !== mark;
-    if (!moved && waited < LANDS) requestAnimationFrame(() => landed(waited + 1)); else reach(key, steps + 1, moved ? 0 : stuck + 1, mine);
+    if ((!moved || taps.settling) && waited < LANDS) requestAnimationFrame(() => landed(waited + 1)); else reach(key, steps + 1, moved ? 0 : stuck + 1, mine);
   };
   tap(spot.next, () => requestAnimationFrame(() => landed(0)), true);
 }
@@ -736,7 +738,9 @@ $('stage').addEventListener('pointerdown', (e) => {
   if (loading.up || !running || page.sheet || e.button > 0 || (e.target as Element).closest('button, #menu')) return;
   const asking = asked();
   if (asking) { const [x, y] = camera.dot(...spotOf(e)); if ('fingers' in asking) asking.touch(x / 960, y / 640); else asking.touch(x, y); return; }
-  if (page.explore || (page.bout && page.bout !== 'pad') || finger || !emerald) return;
+  // A page played with the buttons can still have one of its own to tap.
+  const [x, y] = spotOf(e), [px, py] = camera.dot(x, y), button = camera.bare && taps.at(px + taps.from, py) !== undefined;
+  if ((page.explore && !button) || (page.bout && page.bout !== 'pad') || finger || !emerald) return;
   finger = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, timer: window.setTimeout(() => { if (finger && !finger.moved && !taps.choosing) { resting = true; applyInput(); } }, LINGER) };
 });
 addEventListener('pointermove', (e) => {
@@ -752,7 +756,7 @@ addEventListener('pointerup', (e) => {
   if (finger?.id !== e.pointerId) return;
   const chose = !finger.moved && !resting;
   endFinger();
-  if (!chose) return;
+  if (!chose || camera.stale) return;
   const [x, y] = spotOf(e), [px, py] = camera.dot(x, y), spot = taps.at(px + taps.from, py);
   if (spot) reach(spot.key); else if (!taps.choosing) tap('A');
 });
@@ -856,8 +860,8 @@ async function forgetOnline(): Promise<void> {
 
 const scene = $<HTMLCanvasElement>('scene');
 /** Marks that the solid world is starting. If the phone runs out of memory and ends the game, the mark is still there and the next start is lighter. */
-const TRYING = 'hd-trying', PROVEN = 1200, LIGHTER = 3;
-let proven = 0;
+const TRYING = 'hd-trying', PROVEN_MS = 20_000, LIGHTER = 3;
+let solidAt = 0, proven = false;
 async function buildWorld(): Promise<void> {
   const careful = localStorage.getItem(TRYING) !== null;
   localStorage.setItem(TRYING, '1');
@@ -867,8 +871,11 @@ async function buildWorld(): Promise<void> {
   camera.diorama = made;
 }
 function watchWorld(): void {
-  if (!camera.solid || proven > PROVEN) return;
-  if (++proven > PROVEN) localStorage.removeItem(TRYING);
+  if (!camera.solid || proven) return;
+  solidAt ||= performance.now();
+  if (performance.now() - solidAt < PROVEN_MS) return;
+  proven = true;
+  localStorage.removeItem(TRYING);
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) localStorage.removeItem(TRYING); });
 addEventListener('pagehide', () => localStorage.removeItem(TRYING));
@@ -895,10 +902,17 @@ const fitView = () => { const { clientWidth: w, clientHeight: h } = $('stage'); 
 new ResizeObserver(fitView).observe($('stage'));
 fitView();
 
+const comfort = new Comfort(), calmness = new Calm();
+for (const kind of ['pointerdown', 'pointermove', 'wheel'] as const) addEventListener(kind, () => calmness.stir(performance.now()), { passive: true });
 let lostAt = 0, found = true, startedAt = Infinity;
 /** One bad frame must not stop every one after it. */
 function drawView(): void {
   requestAnimationFrame(drawView);
+  const at = performance.now(), { fps, step } = comfort.effort(window.emeraldPhone, paused || waiting, at);
+  const calm = running && !paused && calmness.rests({ ...camera.stance, asks: page.bout === 'action' || page.bout === 'moves' || page.bout === 'yesno', pressing: tapping || finger !== null || down.size > 0 }, at);
+  const rate = calm ? Math.min(fps, CALM_FPS) : fps;
+  if (!comfort.due(rate, at)) return;
+  camera.diorama?.ease(rate, step, calm);
   view.hidden = !(running && camera.draw());
   scene.hidden = view.hidden || !camera.solid;
   watchWorld();
@@ -909,7 +923,8 @@ function drawView(): void {
   if (searching && found) lostAt = performance.now();
   found = !searching;
   if (running) $('stage').dataset.finding = String(searching && !opened && performance.now() - lostAt < (emerald ? 60_000 : 8000));
-  if (!joining && !entering && loading.up && running && performance.now() - startedAt > (opened ? 200 : SETTLED) && $('stage').dataset.finding !== 'true') { loading.step('Ready', 1); loading.leave(); }
+  const building = camera.travelling && camera.diorama?.ready === true && camera.diorama.waiting && performance.now() - startedAt < BUILT_BY;
+  if (!joining && !entering && !building && loading.up && running && performance.now() - startedAt > (opened ? 200 : SETTLED) && $('stage').dataset.finding !== 'true') { loading.step('Ready', 1); loading.leave(); }
   if (running && emerald) camera.offerQuit();
   if (running && world === 'online') { camera.dropSave(); proveOpened(); }
   quit(performance.now());

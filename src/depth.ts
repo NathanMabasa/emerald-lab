@@ -21,9 +21,13 @@ import { Dex } from './dex';
 import { Options } from './options';
 import { Shop } from './shop';
 import { Pack } from './pack';
+import { Atlas } from './atlas';
+import { Boxes } from './boxes';
+import { Navigator, partOf } from './navigator';
+import { Scenes } from './scenes';
 import { Roster } from './roster';
 import { taps } from './taps';
-import { TALL, WIDE, Windows, flood, lay, room, stage } from './windows';
+import { TALL, WIDE, Windows, flood, lay, room } from './windows';
 import { Summary } from './summary';
 import type { Ask, Ball, Turn } from './bout';
 import { type Strip, gather, join } from './pieces';
@@ -40,11 +44,11 @@ const CB2_ADDRESS = 0x22c4, FRAME_COUNTER = 0x22e0;
 // Value the US release holds at that address while the player is on the map.
 /** Start menu and Birch, title, intro, then Hall of Fame and credits. */
 const OPENINGS = [[0x0802f6b0, 0x08032000], [0x080aa7a4, 0x080aafa4], [0x0816cbe8, 0x081700f8], [0x08173560, 0x08177558]] as const;
-const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, BAG = 0x081aad5d, SUMMARY = 0x081bfab5, CARD = 0x080c2711, DEX = 0x080bb775, SHOP = 0x080dfd65, OPTIONS = 0x080ba4b1, MEETING_BIRCH = 0x0802f6b1;
+const ON_MAP = 0x08085e5d, BATTLE_STARTING = 0x08085e51, IN_BATTLE = 0x08038421, PARTY_MENU = 0x081b01b1, BAG = 0x081aad5d, SUMMARY = 0x081bfab5, CARD = 0x080c2711, DEX = 0x080bb775, SHOP = 0x080dfd65, OPTIONS = 0x080ba4b1, MEETING_BIRCH = 0x0802f6b1, PC_BOXES = 0x080c7d55, FLYING = 0x081248d5, NAVIGATOR = 0x081c7401, CLOCK = 0x08134c9d, EGG = 0x08071a95;
 /** Birch's bag: the screen itself, then its steps while the player looks and while it asks if they are sure. */
 const BAG_OF_THREE = 0x081341e1, OPENS_BAG = 0x08133f0d, STARTER_CHOSEN = 0x080b1159, FIRST_BATTLE = 0x080b11a9, LOOKS = [0x081341fc, 0x08134690] as const, SURE = [0x08134390, 0x081344ac] as const, ANSWER = 0x3cd92;
 /** Pages of our own that spread to the right. The widest picture is a little wider than any phone. */
-const PAGES = new Set<number>([PARTY_MENU, BAG, SUMMARY, CARD, DEX, SHOP, OPTIONS]), MOST_WIDE = 1500;
+const PAGES = new Set<number>([PARTY_MENU, BAG, SUMMARY, CARD, DEX, SHOP, OPTIONS, PC_BOXES, NAVIGATOR]), MOST_WIDE = 1500;
 /** An evolution at home, and one that happens in a trade. */
 const EVOLVING = new Set([0x0813e3a5, 0x0813e3c1]), EVOLVING_STEPS = [[0x0813e3d0, 0x08140000]] as const;
 const SETTING_UP = new Set<number>([OPENS_BAG, 0x08036761, 0x08036fad, 0x08137201, 0x081b01e1, 0x081b7f35, 0x080a92f9, 0x080a933d, 0x08059d41, 0x08059d51, 0x081aab9d, 0x081aad8d, 0x080bb535, 0x080dfd95]), MAP_CODE = 0x08085dc0, MAP_CODE_END = 0x08086300;
@@ -61,8 +65,8 @@ const signed = (v = 0) => (v << 16) >> 16;
 const HERO_SIZE = 21 / 26, SWIM_SIZE = 0.88;
 const AVATAR = 0x37590, OBJECTS = 0x37350, OBJECT_SIZE = 0x24, SPRITES = 0x20630, SPRITE_SIZE = 0x44;
 const WAYS: (Way | undefined)[] = [undefined, 'down', 'up', 'left', 'right'];
-// The blue shape the game draws under a surfing hero. A party member takes its place.
-const FLOAT_SPRITE = 0x1a, WATERLINE = 52;
+/** The routine behind the blue shape the game draws under anyone on water. Nothing else uses it. */
+const BLUE_SHAPE = 0x08155659, CALLBACK = 0x1c, IN_USE = 0x3e, WATERLINE = 52;
 const SURFING = 8, CONTROLS_LOCKED = 0xf2c, SURF_BADGE = 0x1270 + 0x10d, SURF_BADGE_BIT = 8, KEEP_HERO = 2500, NOTICE = 3200;
 const REFLECTED = 120, SAME_COLOURS = 0.6, FEW_COLOURS = 24;
 const NEARLY_BLACK = 0.35, LEAVING = 2000, LOST = 1200, HOLD = 4000, BRIDGE = 700, SHUT_AFTER = 420, SHUT_IN = 420;
@@ -76,10 +80,8 @@ const SURF_STEPS = 0x55c4e4, SURF_STEP = [0x80b8e15, 0x80b8e61, 0x80b8ea9, 0x80b
 const VARS = 0x139c, SPENT = 0xfc;
 const STANDS_AT = 0x0b, WATER_LEVEL = 1, GROUND_LEVEL = 3, WET_MS = 20_000, ASK_AGAIN = 150, UNUSED = 0xff;
 const STEPS: Record<Way, readonly [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
-interface Hero { float: number; tile: number; bank: number; way: Way; step: number; gait: Gait }
+interface Hero { tile: number; bank: number; way: Way; step: number; gait: Gait }
 const MOST_STUMBLES = 4, PATIENCE = 1500;
-/** Leaves room for thumbs on either side. */
-const FRAMED = { wide: 888, tall: 592 };
 const TASKS = 0x5e00, TASK_SIZE = 0x28, ASK_GENDER = 0x08030dc9, ASK_NAME = 0x08030fd5, CHOSEN = 6, MENU_OPENS = 0x0802fba5, MENU_LISTENS = 0x0803024d, MENU_ENDS = 0x080305a4, UNFADED = 0x37714, FADED = 0x37b14;
 
 /** The truck every new story begins in, and the script the game is running. */
@@ -121,6 +123,10 @@ export class DepthView {
   private readonly people = new People();
   private readonly battle: Battle;
   private readonly roster: Roster;
+  private readonly boxes: Boxes;
+  private readonly scenes: Scenes;
+  private readonly atlas = new Atlas();
+  private readonly navigator = new Navigator();
   private readonly pack = new Pack();
   private readonly summary = new Summary();
   private readonly card = new Card();
@@ -166,6 +172,8 @@ export class DepthView {
   constructor(private readonly out: HTMLCanvasElement, private readonly black: Black, private readonly look: Look) {
     this.battle = new Battle(black, look);
     this.roster = new Roster(black);
+    this.boxes = new Boxes(black, this.roster);
+    this.scenes = new Scenes(black);
     this.chooser = new Chooser(black, look);
     this.naming = new Naming(black, look);
     this.starter = new Starter(black);
@@ -211,6 +219,13 @@ export class DepthView {
   get titled(): boolean { return [OPENINGS[1], OPENINGS[2]].some(([from, to]) => this.callback >= from && this.callback < to); }
 
   /** True once the story is on screen, with a place worth coming back to. */
+  /** What the frame rate depends on: whether the 3D world shows, whether a fight is on, and where the player is. */
+  get stance(): { solid: boolean; fighting: boolean; x: number; y: number } {
+    if (!this.hw) return { solid: false, fighting: false, x: 0, y: 0 };
+    const at = this.saved() >> 1;
+    return { solid: this.solid, fighting: this.solid && !this.travelling, x: this.u16[at] ?? 0, y: this.u16[at + 1] ?? 0 };
+  }
+
   get travelling(): boolean { return this.callback === ON_MAP; }
 
   /** True while the player has the game's own START menu open on the map. */
@@ -496,13 +511,16 @@ export class DepthView {
   /** Draws this moment of the game. Once the story has begun the game's own picture never shows by itself: the last one of ours stays up, and a page that lasts is set into our stage. */
   private paint(): boolean {
     const was = this.solid, now = performance.now();
+    this.stale = false;
     if (this.compose()) { this.composedAt = now; return true; }
     if (!this.hw || !this.on || !this.solid3d || this.opening || !this.black.ready) return false;
-    if (now - this.composedAt < BRIDGE) { this.solid = was; return true; }
+    if (now - this.composedAt < BRIDGE) { this.solid = was; this.stale = true; return true; }
     const ctx = this.out.getContext('2d');
     return ctx !== null && this.frame(ctx);
   }
   private composedAt = -Infinity;
+  /** Set while the last picture stays up and the game has already gone on to another page. A tap now would be meant for what is no longer there. */
+  stale = false;
 
   private compose(): boolean {
     this.solid = false;
@@ -525,11 +543,20 @@ export class DepthView {
       flood(ctx, '#000');
       return true;
     }
-    if (empty || ((dispcnt & 7) !== 0 && callback !== IN_BATTLE)) return false;
+    if (empty || ((dispcnt & 7) !== 0 && callback !== IN_BATTLE && callback !== FLYING && callback !== NAVIGATOR)) return false;
     this.battle.changing = EVOLVING.has(this.callback) ? this.evolving() : [];
     if (this.battle.changing.length && this.solid3d) { const shown = this.drawBattle(ctx); this.battle.answers(); return shown; }
     if (this.callback === IN_BATTLE && this.solid3d) return this.drawDex(ctx) || this.drawBattle(ctx);
     if (this.callback === PARTY_MENU) return this.roster.draw(ctx, { u8: this.u8, wram: this.hw.wram, rom: this.hw.rom }, (bg, x, y) => this.pixel(bg, x, y), this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), performance.now());
+    if (this.callback === PC_BOXES) return this.boxes.draw(ctx, { u8: this.u8, u32: this.u32, ...this.hw }, (bg, x, y) => this.pixel(bg, x, y), this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), performance.now());
+    if (this.black.ready && (callback === FLYING || callback === NAVIGATOR || callback === CLOCK || callback === EGG)) {
+      const memory = { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw }, fade = this.battle.fade(memory), now = performance.now(), read = (bg: number, x: number, y: number) => this.pixel(bg, x, y);
+      if (callback === FLYING) return this.atlas.draw(ctx, memory, true, fade, now);
+      if (callback === NAVIGATOR) return this.drawNavigator(ctx, fade, now);
+      if (!this.original) return false;
+      if (callback === CLOCK) this.bare = this.scenes.clock(ctx, memory, this.original, read, fade, now); else this.scenes.egg(ctx, memory, this.original, read, this.colours(), now);
+      return true;
+    }
     if (this.callback === BAG) return this.drawBag(ctx);
     if (this.callback === SUMMARY || this.callback === CARD) return this.drawPages(ctx, this.callback === CARD);
     if (this.callback === DEX) return this.drawDex(ctx);
@@ -540,7 +567,8 @@ export class DepthView {
     if (this.callback === NAMING && this.black.ready) return this.naming.draw(ctx, { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw }, this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }));
     if (this.callback === MEETING_BIRCH && this.chooser.open) { this.chooser.draw(ctx, { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw }, this.battle.fade({ u8: this.u8, u16: this.u16, ...this.hw }), performance.now()); return true; }
     if (this.callback === MEETING_BIRCH) return this.battle.introduce(ctx, { u8: this.u8, u16: this.u16, ...this.hw }, this.colours(), (bg, x, y) => this.pixel(bg, x, y), performance.now());
-    if (this.callback !== ON_MAP && this.callback !== BATTLE_STARTING) return this.frame(ctx);
+    // Many pages open through a step or two of their own. Our last picture stays up meanwhile, and only a page that lasts is framed.
+    if (this.callback !== ON_MAP && this.callback !== BATTLE_STARTING) return false;
     const colours = this.colours();
     const scroll = () => [this.u16[io + 10] ?? 0, this.u16[io + 11] ?? 0] as const;
     let [sx, sy] = scroll();
@@ -726,16 +754,19 @@ export class DepthView {
 
   set besideFight(to: Battle['apart']) { this.battle.apart = to; }
 
-  /** A page we have not redrawn yet, set into our own stage. Its cursor is part of its picture, so it is played with the buttons. */
+  /** A page we have not redrawn. Its cursor is part of its picture, so it is played with the buttons. */
   private frame(g: CanvasRenderingContext2D): boolean {
     if (this.opening || !this.original || !this.black.ready) return false;
     this.bare = true;
-    stage(g, '#2f8f5a', WIDE + 40, TALL, performance.now());
-    const { wide, tall } = FRAMED, x = (WIDE - wide) / 2, y = (TALL - tall) / 2;
-    g.fillStyle = 'rgba(9, 13, 24, 0.6)'; g.fillRect(x - 8, y - 8, wide + 16, tall + 16);
-    g.imageSmoothingEnabled = false;
-    g.drawImage(this.original, x, y, wide, tall);
+    lay(g, this.out.width - WIDE, false);
+    this.scenes.plain(g, this.original);
     return true;
+  }
+
+  /** Returns false for the parts of the PokéNav that fill the screen with a picture of their own. */
+  private drawNavigator(ctx: CanvasRenderingContext2D, fade: number, now: number): boolean {
+    const memory = { u8: this.u8, u16: this.u16, u32: this.u32, ...(this.hw as Hardware) }, part = partOf(memory);
+    return part.menu ? this.navigator.draw(ctx, memory, part.menu, fade, now) : part.map && this.atlas.draw(ctx, memory, false, fade, now);
   }
 
   /** The species before and after, kept by the game's own evolution task. */
@@ -915,7 +946,7 @@ export class DepthView {
   }
 
   private actors(colours: Uint32Array, masked: boolean): Actor[] {
-    const { oam, vram } = this.hw as Hardware, found: Actor[] = [], me = this.heroNow(), hero = this.black.ready ? me : null, black = this.look.art === 'black', surfer = hero?.gait === 'swim' ? this.rides() : null, lone = hero?.gait === 'swim' && !surfer, live = { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw as Hardware }, strips = new Map<Actor, Strip>();
+    const { oam, vram } = this.hw as Hardware, found: Actor[] = [], me = this.heroNow(), hero = this.black.ready ? me : null, black = this.look.art === 'black', surfer = hero?.gait === 'swim' ? this.rides() : null, lone = hero?.gait === 'swim' && !surfer, live = { u8: this.u8, u16: this.u16, u32: this.u32, ...this.hw as Hardware }, strips = new Map<Actor, Strip>(), blue = this.blueShapes();
     for (let n = 127; n >= 0; n--) {
       const at = (oam >> 1) + n * 4, a = this.u16[at] ?? 0, b = this.u16[at + 1] ?? 0, c = this.u16[at + 2] ?? 0;
       if ((a & 0x300) === 0x200 || a & 0x2000 || (a & 0xc00) === 0x800) continue;
@@ -947,13 +978,15 @@ export class DepthView {
           continue;
         }
       }
-      if ((surfer || lone) && (c & 0x3ff) === hero?.float) { this.raft = { alone: lone, tile: hero.float, way: hero.way, at: performance.now() }; continue; }
+      const raft = w === 32 && h === 32 && blue.has(c & 0x3ff);
+      if (raft && hero && (surfer || lone)) { this.raft = { alone: lone, tile: c & 0x3ff, way: hero.way, at: performance.now() }; continue; }
       // Hopping ashore, the game leaves its blue shape in the water for a moment. The Pokemon waits there instead.
       if (hero && !surfer && !lone && (c & 0x3ff) === this.raft.tile && w === 32 && h === 32 && performance.now() - this.raft.at < LEAVING) {
         if (this.raft.alone) continue;
         const image = this.afloat(this.ride(), this.raft.way, null);
         if (image) { this.follow(image, hero.bank, colours); found.push({ image, x: x0 - 16, y: y0 + 22 - WATERLINE, w: 64, h: 64, shadow: false, size: SWIM_SIZE * (black ? HERO_SIZE : 1), person: true, behind: true }); continue; }
       }
+      if (raft) continue;
       const image = new ImageData(64, 64), px = new Uint32Array(image.data.buffer), priority = (c >> 10) & 3;
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
         const gx = x0 + x, gy = y0 + y + ABOVE;
@@ -965,7 +998,7 @@ export class DepthView {
         if (v) px[y * 64 + x] = colours[256 + ((c >> 12) << 4) + v] ?? 0;
       }
       if (h === 32 && (c & 0x3ff) === me?.tile && c >> 12 === me.bank) this.soak(image);
-      const actor: Actor = { image, x: x0, y: y0, w, h, shadow: priority === 2 && h === 32 && w <= 32, hero: h === 32 && (c & 0x3ff) === me?.tile && c >> 12 === me.bank };
+      const actor: Actor = { image, x: x0, y: y0, w, h, fixed: priority === 2 && Math.min(w, h) === 8, shadow: priority === 2 && h === 32 && w <= 32, hero: h === 32 && (c & 0x3ff) === me?.tile && c >> 12 === me.bank };
       strips.set(actor, { image, x: x0, y: y0, w, h, tile: c & 0x3ff, bank: c >> 12 });
       found.push(actor);
     }
@@ -975,7 +1008,7 @@ export class DepthView {
       const own = found.filter((a) => group.some((s) => s.image === a.image)), first = own[0];
       if (!first) continue;
       const thing = join(group), person = thing.h === 32 && thing.w <= 32;
-      found.splice(found.indexOf(first), 1, { ...thing, shadow: true, hero: own.some((a) => a.hero) || (person && group[0]?.tile === me?.tile) });
+      found.splice(found.indexOf(first), 1, { ...thing, shadow: true, fixed: Math.max(thing.w, thing.h) <= 24 && own.every((a) => a.fixed), hero: own.some((a) => a.hero) || (person && group[0]?.tile === me?.tile) });
       for (const a of own.slice(1)) found.splice(found.indexOf(a), 1);
     }
     return found;
@@ -1213,6 +1246,13 @@ export class DepthView {
     return image;
   }
 
+  /** The pictures of every blue water shape on screen. */
+  private blueShapes(): Set<number> {
+    const { wram } = this.hw as Hardware, out = new Set<number>();
+    for (let at = wram + SPRITES, n = 0; n < 64; n++, at += SPRITE_SIZE) if ((this.u8[at + IN_USE] ?? 0) & 1 && this.u32[(at + CALLBACK) >> 2] === BLUE_SHAPE) out.add((this.u16[(at + 4) >> 1] ?? 0) & 0x3ff);
+    return out;
+  }
+
   /** What the hero is doing right now, read from the animation frame the game has chosen. */
   private hero(): Hero | null {
     const { wram, rom } = this.hw as Hardware, { u8, u16, u32 } = this, flags = u8[wram + AVATAR] ?? 0, sprite = wram + SPRITES + (u8[wram + AVATAR + 4] ?? 0) * SPRITE_SIZE;
@@ -1221,8 +1261,7 @@ export class DepthView {
     if (!way || !list) return null;
     const n = u16[(list + (u8[sprite + 0x2b] ?? 0) * 4) >> 1] ?? 0, held = u16[(sprite + 4) >> 1] ?? 0, ran = n >= 9 && n < 18, k = ran ? n - 9 : n;
     const gait: Gait = flags & 8 ? 'swim' : flags & 6 ? 'bike' : ran ? 'run' : 'walk';
-    const object = wram + OBJECTS + (u8[wram + AVATAR + 5] ?? 0) * OBJECT_SIZE, float = (u16[(wram + SPRITES + (u8[object + FLOAT_SPRITE] ?? 0) * SPRITE_SIZE + 4) >> 1] ?? 0) & 0x3ff;
-    return { float, tile: held & 0x3ff, bank: held >> 12, way, step: k >= 3 && k < 9 ? 1 + ((k - 3) & 1) : 0, gait };
+    return { tile: held & 0x3ff, bank: held >> 12, way, step: k >= 3 && k < 9 ? 1 + ((k - 3) & 1) : 0, gait };
   }
 
   /** Someone's reflection, feet first, kept to where the game leaves the water uncovered. */

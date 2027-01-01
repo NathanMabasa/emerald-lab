@@ -165,18 +165,18 @@ export class Roster {
     return wide;
   }
 
-  private egg(g: G, x: number, y: number, size: number): void {
+  egg(g: G, x: number, y: number, size: number): void {
     g.fillStyle = '#f3ead0';
     g.beginPath(); g.ellipse(x, y - 26 * size, 20 * size, 26 * size, 0, 0, Math.PI * 2); g.fill();
     g.fillStyle = '#7fb46a';
     for (const [dx, dy, r] of [[-8, -34, 5], [8, -22, 6], [-6, -12, 4], [5, -43, 3]] as const) { g.beginPath(); g.arc(x + dx * size, y + dy * size, r * size, 0, Math.PI * 2); g.fill(); }
   }
 
-  private portrait(star: Member, figure: Figure): HTMLCanvasElement {
+  portrait(star: Pick<Member, 'dex' | 'shiny'>, figure: Figure): HTMLCanvasElement {
     return this.canvas(`p${star.dex}${star.shiny}`, 96, 96, () => Uint32Array.from(figure.px, (v) => (v ? (0xff000000 | ((figure.colours[v * 4 + 2] ?? 0) << 16) | ((figure.colours[v * 4 + 1] ?? 0) << 8) | (figure.colours[v * 4] ?? 0)) >>> 0 : 0)));
   }
 
-  private canvas(key: string, width: number, height: number, make: () => Uint32Array): HTMLCanvasElement {
+  canvas(key: string, width: number, height: number, make: () => Uint32Array): HTMLCanvasElement {
     const known = this.pictures.get(key);
     if (known) return known;
     const out = Object.assign(document.createElement('canvas'), { width, height }), image = new ImageData(width, height);

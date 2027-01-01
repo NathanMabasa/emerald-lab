@@ -6,8 +6,12 @@ export class Taps {
   private spots: Spot[] = [];
   /** Where the page being drawn starts, in dots from the left of the picture. */
   from = 0;
+  /** Where the cursor is, for pages where it can rest on something that cannot be tapped. */
+  rest = '';
+  /** Set while the game would miss a press, because its cursor has only just arrived. */
+  settling = false;
 
-  clear(): void { this.spots = []; }
+  clear(): void { this.spots = []; this.rest = ''; this.settling = false; }
 
   /** Whatever opens in front takes the taps of the page behind it. */
   front(): void { this.spots = []; }
@@ -27,7 +31,7 @@ export class Taps {
   get choosing(): boolean { return this.spots.some((s) => s.key !== 'words'); }
 
   /** Changes whenever the game's cursor or its page does. */
-  get mark(): string { return this.spots.map((s) => s.key + s.next).join(); }
+  get mark(): string { return this.rest + this.spots.map((s) => s.key + s.next).join(); }
 
   at(x: number, y: number): Spot | undefined { return [...this.spots].reverse().find((s) => x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h); }
 

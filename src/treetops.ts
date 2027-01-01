@@ -1,12 +1,12 @@
 /** Fortree's tree houses: decks and bridges hung at the height of the forest, huts standing on them and ladders up from the ground. */
-const FORTREE_SET = 0x3df7c4;
+export const FORTREE_SET = 0x3df7c4;
 const ids = (text: string) => new Set(text.split(' ').map((n) => parseInt(n, 16)));
-const SIDES = ids('22b 22f 233 237 23b 23f'), BOARDS = ids('23c 23d 23e'), INDOORS = ids('22c 22d 22e 234 235 236'), ROOF = ids('224 225 226'), BRIDGE = ids('256 257 24e 24f'), SUNK = ids('257 24f'), UNDERPASS = ids('24e 24f'), LIP = ids('243 245 246 247'), LADDER = ids('245 24d');
-const PALM = ids('248 249 24a 250 251 252 241 273 25c'), IN_THE_WOODS = ids('22a 243 244 246 247 248 24a 250 252 224 226 256 257');
-const DECK_TOP = ids('22b 22c 22d 22e 22f'), HUT_DOOR_LEFT = 0x234, PALM_LEFT = 0x248, TRUNK = 0x241, SHORT_TRUNK = 0x25c, LADDER_TOP = 0x245, POSTS = ids('243 247');
+export const SIDES = ids('22b 22f 233 237 23b 23f'), BOARDS = ids('23c 23d 23e'), INDOORS = ids('22c 22d 22e 234 235 236'), ROOF = ids('224 225 226'), BRIDGE = ids('256 257 24e 24f'), SUNK = ids('257 24f'), UNDERPASS = ids('24e 24f'), LIP = ids('243 245 246 247'), LADDER = ids('245 24d');
+export const PALM = ids('248 249 24a 250 251 252 241 273 25c'), IN_THE_WOODS = ids('22a 243 244 246 247 248 24a 250 252 224 226 256 257');
+export const DECK_TOP = ids('22b 22c 22d 22e 22f'), HUT_DOOR_LEFT = 0x234, PALM_LEFT = 0x248, TRUNK = 0x241, SHORT_TRUNK = 0x25c, LADDER_TOP = 0x245, POSTS = ids('243 247');
 /** The hut's walls narrow towards its doorstep: how far in each of the last rows begins. */
-const STEP_IN = [3, 4, 5, 5, 6, 7], HUT_ROWS = 48, LIP_H = 3, SAG = 2, DECK_EDGE = 4;
-const DECK_H = 26, GLOOM = 'rgba(6, 30, 28, 0.6)', REACH = 16;
+export const STEP_IN = [3, 4, 5, 5, 6, 7], HUT_ROWS = 48, LIP_H = 3, SAG = 2, DECK_EDGE = 4;
+export const DECK_H = 26, GLOOM = 'rgba(6, 30, 28, 0.6)', REACH = 16;
 
 export interface Pen {
   at: (x: number, y: number, z: number) => [number, number, number];
@@ -22,6 +22,9 @@ export const hasForest = (set: number, id: number): boolean => set === FORTREE_S
 
 /** The plank underfoot swaps to a lower copy of itself. For sorting the map, the two are the same square. */
 export const unsunk = (id: number): number => (SUNK.has(id) ? id - 1 : id);
+
+/** A plank dipping underfoot must not look like a new map, or every step on a bridge would build the town again. */
+export const steady = (set: number): ((square: number) => number) => (set === FORTREE_SET ? (v) => (v & ~0x3ff) | unsunk(v & 0x3ff) : (v) => v);
 
 /** How high someone stands on a square. `down` is how far their feet are below its top edge. */
 export function standingHeight(set: number, id: number, down: number, aloft: boolean): number {

@@ -1,10 +1,12 @@
 /** Builds a solid model of one outdoor map: ground with real banks, houses with walls and roofs, trees, grass and signs. One square is one unit. */
 import { BufferAttribute, BufferGeometry, CanvasTexture, type Color, DoubleSide, FrontSide, Group, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, NearestFilter, Object3D, SRGBColorSpace, type Texture, Vector3 } from 'three';
+import { type Face, hedge, rail } from './fences';
 import type { Nature, Shape } from './nature';
 import { paint, release, scatter, smooth, surface } from './paint3d';
+import { Village } from './village';
 import { type Blueprint, CRAG, FLAT, WET } from './world';
 
-const BANK = 0.7, RISE = 5, FINE = 3, CHUNK = 12, WALL = 2.45, GHOST = 0.14,
+const BANK = 0.7, RISE = 5, FINE = 3, CHUNK = 12, WALL = 2.45, FAINT = 0.02, GHOST = 0.08,
   // The camera looks down at 41 degrees, so rock that climbs more gently than this never hides whoever is behind it.
   CLIMB = 0.66, PEAK = 1.9, LUMP = 0.24, FOOT = 0.06;
 /** Pictures from the game always face the camera. */
@@ -70,7 +72,7 @@ function thicken(shell: Shell, px: Uint32Array, wide: number, tall: number, x: n
     const ink = at(c, r);
     if (!(ink >>> 24)) continue;
     const X = x + c * unit, Y = y + (tall - r - 1) * H, tone = paint(ink & 255, (ink >> 8) & 255, (ink >> 16) & 255);
-    const face = (points: [number, number, number][], shade: number) => { shell.quad(points, []); shell.colour.splice(-12, 12, ...[0, 1, 2, 3].flatMap(() => [tone.r * shade, tone.g * shade, tone.b * shade])); };
+    const face = (points: [number, number, number][], shade: number) => { shell.quad(points, []); const { colour } = shell; for (let k = colour.length - 12; k < colour.length; k += 3) { colour[k] = tone.r * shade; colour[k + 1] = tone.g * shade; colour[k + 2] = tone.b * shade; } };
     face([[X, Y, z], [X + unit, Y, z], [X + unit, Y + H, z], [X, Y + H, z]], 1);
     if (!(at(c, r - 1) >>> 24)) face([[X, Y + H, z], [X + unit, Y + H, z], [X + unit, Y + H, z - thick], [X, Y + H, z - thick]], 1);
     if (!(at(c - 1, r) >>> 24)) face([[X, Y, z - thick], [X, Y, z], [X, Y + H, z], [X, Y + H, z - thick]], 0.8);
@@ -81,14 +83,14 @@ function thicken(shell: Shell, px: Uint32Array, wide: number, tall: number, x: n
 /** Puts many copies of a few shapes on the ground, cut into blocks so only the ones in view are drawn. */
 export function* plant(to: Group, list: Planting[], shapes: Map<string, Shape[]>, leaf: Texture, wood: Color): Generator<undefined, void, undefined> {
   const sets = new Map<string, Planting[]>(), spot = new Object3D(), at = new Matrix4(), up = new Vector3(0, 1, 0);
-  for (const p of list) { const key = `${p.shape}:${Math.floor(p.x / CHUNK)}:${Math.floor(p.z / CHUNK)}`; sets.set(key, [...(sets.get(key) ?? []), p]); }
+  for (const p of list) { const key = `${p.shape}:${Math.floor(p.x / CHUNK)}:${Math.floor(p.z / CHUNK)}`; const set = sets.get(key); if (set) set.push(p); else sets.set(key, [p]); }
   const looks = {
     leaf: surface({ map: leaf, alphaTest: 0.45, side: DoubleSide, sway: 'leaf', thins: true, leafy: true, vertexColors: true }),
     wood: surface({ color: wood, thins: true }),
   };
   let done = 0;
   for (const [key, group] of sets) {
-    if (++done % 6 === 0) yield;
+    if (++done % 3 === 0) yield;
     for (const { kind, geometry, picture } of shapes.get(key.split(':')[0] ?? '') ?? []) {
       const look = kind === 'card' ? surface({ map: picture ?? null, alphaTest: 0.5, side: DoubleSide, sway: 'grass', leafy: true, lawn: true }) : kind === 'leaf' ? looks.leaf : looks.wood, mesh = new InstancedMesh(geometry, look, group.length);
       group.forEach((p, i) => {
@@ -108,9 +110,11 @@ export function* plant(to: Group, list: Planting[], shapes: Map<string, Shape[]>
 }
 
 /** Gives a leafy crown light tips and a deep underside, in the game's own greens. */
-export function dress(nature: Nature, { light, dark }: Tones, { tuft, flower }: Blueprint): Map<string, Shape[]> {
+export function dress(nature: Nature, tones: Tones, plan: Blueprint): Map<string, Shape[]> { const work = dressing(nature, tones, plan); for (;;) { const step = work.next(); if (step.done) return step.value; } }
+
+function* dressing(nature: Nature, { light, dark }: Tones, { tuft, flower }: Blueprint): Generator<undefined, Map<string, Shape[]>, undefined> {
   const shapes = new Map<string, Shape[]>();
-  for (const [name, parts] of nature.models) shapes.set(name, parts.map(({ kind, geometry }) => {
+  for (const [name, parts] of nature.models) { yield; shapes.set(name, parts.map(({ kind, geometry }) => {
     if (kind !== 'leaf') return { kind, geometry };
     const own = geometry.clone(), p = own.getAttribute('position') as BufferAttribute, n = own.getAttribute('normal') as BufferAttribute, c = own.getAttribute('color') as BufferAttribute, middle = new Vector3();
     own.computeBoundingBox();
@@ -126,11 +130,15 @@ export function dress(nature: Nature, { light, dark }: Tones, { tuft, flower }: 
       n.setXYZ(i, out.x, out.y, out.z);
     }
     return { kind, geometry: own };
-  }));
+  })); }
+  yield;
   shapes.set('tuft', [card(tuft, [0.22])]);
   shapes.set('flower', [card(flower, [0.1])]);
   return shapes;
 }
+
+/** Props are handed over in parts of about this size, so no single one takes long. */
+const MOST_CORNERS = 60000;
 
 export class Land {
   readonly group = new Group();
@@ -140,26 +148,28 @@ export class Land {
   private readonly windows = surface({ side: DoubleSide, vertexColors: true, alphaTest: 0.5 });
   private readonly made: { dispose(): void }[] = [];
 
-  private readonly corners: Float32Array;
+  private corners = new Float32Array(0);
 
-  constructor(readonly plan: Blueprint) { this.banks = plan.ledges; this.corners = this.shape(); }
+  constructor(readonly plan: Blueprint) { this.banks = plan.ledges; }
 
   /** Builds everything, a little at a time. */
   *grow(nature: Nature): Generator<undefined, Land, undefined> {
-    const colour = tones(this.plan.tree), shapes = dress(nature, colour, this.plan);
+    this.corners = yield* this.shape();
+    const colour = tones(this.plan.tree), shapes = yield* dressing(nature, colour, this.plan);
     yield;
     this.sample = this.shrink();
     yield* this.lay();
     yield* this.build();
-    this.stand();
+    yield* this.stand();
     yield;
+    if (this.plan.village) { this.village = new Village(this.plan, this.plan.village, (x, z) => this.heightAt(x, z)); this.group.add(this.village.group); this.made.push(...this.village.made); yield; }
     yield* plant(this.group, this.scenery(), shapes, nature.leaf, colour.wood);
     for (const [name, parts] of shapes) for (const [i, part] of parts.entries()) if (part.geometry !== nature.models.get(name)?.[i]?.geometry) this.made.push(part.geometry, ...(part.picture ? [part.picture] : []));
     return this;
   }
 
   /** The height of every corner between squares. Paths and shores lie flat, and everything between them slopes from one to the next. */
-  private shape(): Float32Array {
+  private *shape(): Generator<undefined, Float32Array<ArrayBuffer>, undefined> {
     const { wide, tall, relief: { level, state } } = this.plan, W = wide + 1, H = tall + 1, out = new Float32Array(W * H), held = new Uint8Array(W * H), deep = new Float32Array(W * H);
     for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
       let sum = 0, n = 0, wet = -Infinity, crags = 0, cells = 0;
@@ -174,6 +184,7 @@ export class Land {
       deep[k] = crags === cells ? Infinity : 0;
     }
     for (let round = 0; round < 90; round++) for (let k = 0; k < W * H; k++) {
+      if (!k && round % 15 === 14) yield;
       if (held[k]) continue;
       const c = k % W, l = c ? k - 1 : k, r = c < W - 1 ? k + 1 : k, a = k >= W ? k - W : k, b = k < W * (H - 1) ? k + W : k;
       out[k] = ((out[l] ?? 0) + (out[r] ?? 0) + (out[a] ?? 0) + (out[b] ?? 0)) / 4;
@@ -195,6 +206,11 @@ export class Land {
   }
 
   heightAt(x: number, z: number): number { return this.rise(x, z) + (this.banks.length ? this.bank(x, z) : 0); }
+
+  private village: Village | null = null;
+  /** Where someone's feet are, whether on the ground or up on a deck. `aloft` tells a bridge from the path beneath it. */
+  footAt(x: number, z: number, aloft: boolean): number { return this.village?.heightAt(x, z, aloft) ?? this.heightAt(x, z - 0.2); }
+  raised(x: number, z: number, aloft: boolean): boolean { return this.village ? this.village.heightAt(x, z, aloft) !== null : false; }
 
   /** Ground just above a ledge is a bank. It eases back down behind and to the sides, so every path still joins up. */
   private bank(x: number, z: number): number {
@@ -245,13 +261,22 @@ export class Land {
       uv.set([c / across, 1 - r / down], i * 2);
       if (c === across || r === down) continue;
       index.set([i, i + across + 1, i + 1, i + 1, i + across + 1, i + across + 2], (r * across + c) * 6);
-      if (c === across - 1 && r % 24 === 0) yield;
+      if (c === across - 1 && r % 8 === 0) yield;
+    }
+    // Neighbours on a grid give each corner its slope directly, a few rows at a time.
+    const normal = new Float32Array(count * 3), high = (r: number, c: number) => position[(Math.max(0, Math.min(down, r)) * (across + 1) + Math.max(0, Math.min(across, c))) * 3 + 1] ?? 0;
+    for (let r = 0, i = 0; r <= down; r++) {
+      for (let c = 0; c <= across; c++, i += 3) {
+        const x = (high(r, c - 1) - high(r, c + 1)) * FINE / 2, z = (high(r - 1, c) - high(r + 1, c)) * FINE / 2, long = Math.sqrt(x * x + 1 + z * z);
+        normal[i] = x / long; normal[i + 1] = 1 / long; normal[i + 2] = z / long;
+      }
+      if (r % 24 === 23) yield;
     }
     const g = new BufferGeometry(), map = texture(ground, false);
     g.setAttribute('position', new BufferAttribute(position, 3));
     g.setAttribute('uv', new BufferAttribute(uv, 2));
     g.setIndex(new BufferAttribute(index, 1));
-    g.computeVertexNormals();
+    g.setAttribute('normal', new BufferAttribute(normal, 3));
     const mesh = new Mesh(g, surface({ map, lawn: true, pools: true }));
     mesh.receiveShadow = true;
     this.made.push(map);
@@ -284,7 +309,7 @@ export class Land {
   }
 
   private *build(): Generator<undefined, void, undefined> {
-    const { left, top, wide, tall, upright, houses } = this.plan, map = texture(upright, true), glow = texture(this.panes(), true), u = (x: number) => (x - left) / wide, v = (row: number) => 1 - (row - top) / tall;
+    const { left, top, wide, tall, upright, houses } = this.plan, map = texture(upright, true), glow = texture(yield* this.panes(), true), u = (x: number) => (x - left) / wide, v = (row: number) => 1 - (row - top) / tall;
     for (const house of houses) {
       yield;
       const first = house[0], last = house[house.length - 1], shell = new Shell();
@@ -292,6 +317,7 @@ export class Land {
       const middle = (first.x + last.x + 1) / 2, start = Math.min(...house.map((c) => c.top)), front = Math.max(...house.map((c) => c.front)), eaves = Math.min(...house.map((c) => c.eaves)), deep = Math.max(1.5, front - start - 0.4), rows = Math.max(1, eaves - start), pen = upright.getContext('2d', { willReadFrequently: true }), upper = pen && this.storey(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16)), crest = start + (upper ? upper.shoulder / 16 : 0), rise = upper ? 1.15 : Math.min(2, rows * (house.length > 6 ? 0.42 : 0.56));
       const ridge = front - deep * 0.76, back = front - deep, lip = front + 0.34, eave = WALL - 0.12, spread = (x: number) => middle + (x - middle) * 1.06;
       const machine = pen && house.length > 6 && this.unbolt(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16));
+      yield;
       const body = new Group();
       if (machine) {
         const t = 1 - machine.down / (rows * 16), metal = new Shell();
@@ -346,27 +372,30 @@ export class Land {
     this.made.push(map, glow);
   }
 
-  /** A house between the hero and the camera turns to glass, and turns solid again behind them. It always keeps its shape. */
+  /** A house between the hero and the camera turns to glass, and turns solid again behind them. From afar only a hint of it is left; close by it shows enough not to be walked into. */
   yield(x: number, z: number, dt: number): void {
     for (const h of this.bodies) {
-      const hiding = x > h.left - 1.3 && x < h.right + 1.3 && z < h.front - 0.6 && z > h.back - 4.4, to = hiding ? GHOST : 1;
+      const hiding = x > h.left - 1.3 && x < h.right + 1.3 && z < h.front - 0.6 && z > h.back - 4.4, to = hiding ? GHOST + (FAINT - GHOST) * smooth(0.6, 2, h.back - z) : 1;
       if (h.seen === to) continue;
       h.seen += (to - h.seen) * (1 - Math.exp(-dt * 7));
       if (Math.abs(h.seen - to) < 0.01) h.seen = to;
       h.walls.material = h.seen < 1 ? h.glass : this.windows;
       if (h.seen < 1) h.glass.opacity = h.seen;
+      // A faint house must not leave its shape behind in the shadows, or in the mist and blur.
+      h.walls.castShadow = h.glass.depthWrite = h.seen > 0.5;
       for (const part of h.body.children) if (part !== h.walls) part.visible = h.seen > 0.7;
     }
   }
   private readonly bodies: { body: Group; walls: Mesh; /** What it wears while someone stands behind it. */ glass: ReturnType<typeof surface>; left: number; right: number; back: number; front: number; seen: number }[] = [];
 
   /** The blue glass in the walls, white on black. */
-  private panes(): HTMLCanvasElement {
-    const { upright, houses, top, left } = this.plan, to = Object.assign(document.createElement('canvas'), { width: upright.width, height: upright.height }), g = to.getContext('2d'), from = upright.getContext('2d');
+  private *panes(): Generator<undefined, HTMLCanvasElement, undefined> {
+    const { upright, houses, top, left } = this.plan, to = Object.assign(document.createElement('canvas'), { width: upright.width, height: upright.height }), g = to.getContext('2d', { willReadFrequently: true }), from = upright.getContext('2d');
     if (!g || !from) return to;
     g.fillStyle = '#000';
     g.fillRect(0, 0, to.width, to.height);
-    for (const { x, eaves, end } of houses.flat()) {
+    for (const [n, { x, eaves, end }] of houses.flat().entries()) {
+      if (n % 8 === 7) yield;
       const image = from.getImageData((x - left) * 16, (eaves - top) * 16, 16, (end - eaves) * 16), px = image.data;
       for (let i = 0; i < px.length; i += 4) { const r = px[i] ?? 0, gr = px[i + 1] ?? 0, b = px[i + 2] ?? 0, on = b > 130 && b > r * 1.35 && b > gr * 0.9 ? 255 : 0; px[i] = px[i + 1] = px[i + 2] = on; px[i + 3] = 255; }
       g.putImageData(image, (x - left) * 16, (eaves - top) * 16);
@@ -375,13 +404,37 @@ export class Land {
   }
 
   /** Signs, letterboxes and fences: the game's own pixels, given thickness. */
-  private stand(): void {
-    const { props, upright, left, top } = this.plan, from = upright.getContext('2d'), shell = new Shell();
+  private *stand(): Generator<undefined, void, undefined> {
+    const { props, upright, left, top } = this.plan, from = upright.getContext('2d');
+    let shell = new Shell();
     if (!from) return;
-    for (const { x, top: row, end } of props) {
+    const face: Face = (points, ink, shade) => {
+      const tone = paint(ink & 255, (ink >> 8) & 255, (ink >> 16) & 255), { colour } = shell;
+      shell.quad(points, []);
+      for (let k = colour.length - 12; k < colour.length; k += 3) { colour[k] = tone.r * shade; colour[k + 1] = tone.g * shade; colour[k + 2] = tone.b * shade; }
+    };
+    for (const [n, { x, top: row, end, hedge: green, rail: bars }] of props.entries()) {
+      if (green || n % 6 === 5) yield;
+      if (shell.index.length > MOST_CORNERS) { this.raise(shell); shell = new Shell(); yield; }
+      const floor = (z: number) => this.heightAt(x + 0.5, z);
+      if (green) {
+        const tall = (end - row) * 16, px = new Uint32Array(from.getImageData((x - left) * 16 - 1, (row - top) * 16, 18, tall).data.buffer);
+        hedge(face, (c, r) => px[r * 18 + c] ?? 0, tall, x, row, floor);
+        continue;
+      }
+      if (bars?.bar) {
+        const px = new Uint32Array(from.getImageData((x - left) * 16, (row - top) * 16, 16, 16).data.buffer), tone = px[8 * 16 + ((bars.bar[0] + bars.bar[1]) >> 1)] ?? 0;
+        if (bars.on || bars.alone) rail(face, bars.bar, tone, x, row, bars.on ? end + 0.65 : end, floor);
+        if (bars.alone) continue;
+      }
       const tall = (end - row) * 16, px = new Uint32Array(from.getImageData((x - left) * 16, (row - top) * 16, 16, tall).data.buffer);
       thicken(shell, px, 16, tall, x, this.heightAt(x + 0.5, end - 0.5), end - 0.35, 0.26);
     }
+    yield;
+    this.raise(shell);
+  }
+
+  private raise(shell: Shell): void {
     if (!shell.index.length) return;
     const mesh = new Mesh(shell.geometry(), surface({ vertexColors: true, side: FrontSide, thins: true }));
     mesh.castShadow = mesh.receiveShadow = true;

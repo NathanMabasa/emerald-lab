@@ -9,7 +9,13 @@ const LAWN = 1, PATH = 473, REACH = 7, REPEAT = 4, SMOOTH = 4;
 const TREE_LEFT = new Set([476, 484, 486, 499]), TREE_RIGHT = new Set([477, 485, 487, 498]), CROWN_LEFT = new Set([468, 470, 508]), CROWN_RIGHT = new Set([469, 471, 509]), TIP = [462, 463], CROWN = [468, 469], TRUNK = [484, 485], TUFT = 13;
 /** Jagged Pass has its own copy of the round tree. */
 const LAVARIDGE_SET = 0x3df794, HIGHLAND = new Map([[728, 468], [729, 469], [738, 484], [739, 485], [726, 499], [727, 498]]);
-export const isHighlandTree = (artwork: number, id: number) => artwork === LAVARIDGE_SET && HIGHLAND.has(id);
+/** The twisted trees of the ash country. Every trunk stands on the left edge of one of the `ASH_TRUNKS`. */
+const ASH_SET = 0x3df7ac, ASH_TRUNKS = new Set([0x20d, 0x20f, 0x26b, 0x26d, 0x274, 0x276, 0x2ce]), ASH_TREES = new Set([...ASH_TRUNKS, 0x204, 0x205, 0x206, 0x207, 0x20c, 0x20e, 0x26c, 0x26e, 0x273, 0x275, 0x2cd, 0x2cf]);
+/** Cliffs behind Fallarbor, and bare ground there that the game only marks as out of reach. Neither stands up by itself. */
+const ASH_CLIFFS = new Set([0x269, 0x26a, 0x27a]), ASH_GROUND = new Set([0x271, 0x279, 0x315]);
+export const isAshCliff = (artwork: number, id: number): boolean => artwork === ASH_SET && ASH_CLIFFS.has(id);
+export const liesFlat = (artwork: number, id: number): boolean => artwork === ASH_SET && (ASH_CLIFFS.has(id) || ASH_GROUND.has(id));
+export const isHighlandTree = (artwork: number, id: number) => (artwork === LAVARIDGE_SET && HIGHLAND.has(id)) || (artwork === ASH_SET && ASH_TREES.has(id));
 /** Trees right below a ledge or a pond, whose squares have the bank painted behind them. */
 const BANKED = new Set([508, 509]), BANK = 2;
 const TIPS = new Set([462, 463]), EDGES = [464, 465, 466, 472, 474, 480, 481, 482], FLOWERS = new Set([4]), TUFTS = new Set([13, 454, 455]), LEDGE_ENDS = new Set([110]);
@@ -75,25 +81,33 @@ export class Meadow {
   private base = 0;
   private littleroot = false;
   private highland = false;
+  private ashen = false;
   private readonly material = new Int8Array(512);
   private readonly plain = new Map<number, boolean>();
   private readonly saplings = new Map<number, boolean>();
   /** Where the pictures of the small tree have leaves or bark, and in which colour. */
   private likenesses: [number, number][][] = [];
   private readonly squares = new Map<string, HTMLCanvasElement>();
+  /** Which squares have any path in them. */
+  private readonly paths = new Map<number, boolean>();
   private lawn: Paints = new Uint32Array(0);
   private path: Paints = new Uint32Array(0);
   private ragged: Float32Array = new Float32Array(0);
 
   /** Repaints everything when the map brings different artwork or colours with it. */
-  prepare(square: Square, colours: Uint32Array, artwork: number): void {
+  prepare(square: Square, colours: Uint32Array, artwork: number): void { const work = this.preparing(square, colours, artwork); while (!work.next().done); }
+
+  /** The same in short steps. The artwork only counts as painted once every step is done. */
+  *preparing(square: Square, colours: Uint32Array, artwork: number): Generator<undefined, void, undefined> {
     let sum = artwork;
     for (let i = 0; i < 208; i++) sum = (Math.imul(sum, 31) + (colours[i] ?? 0)) | 0;
     if (sum === this.signature) return;
-    this.signature = sum;
+    this.signature = 0;
     this.littleroot = artwork === LITTLEROOT_SET;
     this.highland = artwork === LAVARIDGE_SET;
+    this.ashen = artwork === ASH_SET;
     this.squares.clear();
+    this.paths.clear();
     this.ground.fill(0);
     this.material.fill(HIDDEN);
     const count = (id: number) => { const n = new Map<number, number>(); for (const c of square(id)) n.set(c, (n.get(c) ?? 0) + 1); return n; };
@@ -107,10 +121,14 @@ export class Meadow {
     this.material[most(path)] = 1;
     this.trim.set(this.ground);
     for (const id of this.littleroot ? [...EDGES, LITTLEROOT_EDGE] : EDGES) for (const c of square(id)) this.trim[c] = 1;
-    this.weave(split(colours[this.base] ?? 0), split(colours[most(path)] ?? 0));
+    yield* this.weave(split(colours[this.base] ?? 0), split(colours[most(path)] ?? 0));
+    yield;
     this.tree = this.stand([[TIP[0] ?? 0, TIP[1] ?? 0], [CROWN[0] ?? 0, CROWN[1] ?? 0], [TRUNK[0] ?? 0, TRUNK[1] ?? 0]], 16 - TIP_ROWS, square, colours, true);
+    yield;
     this.sapling = { ...this.stand([[LEAVES], [STUMP]], 0, square, colours, true), w: SAPLING_W, h: SAPLING_H };
+    yield;
     this.tuft = this.stand([[TUFT]], 0, square, colours, false);
+    this.signature = sum;
   }
 
   /**
@@ -118,6 +136,7 @@ export class Meadow {
    * Some have the trunk hidden behind a building, or one half on the next map, so those are found by what is left.
    */
   rooted(square: number, beside: number, under: number): { middle: 0 | 1; foot: 1 | 2 } | null {
+    if (this.ashen && ASH_TREES.has(square)) return ASH_TRUNKS.has(square) ? { middle: 0, foot: 1 } : null;
     const [id, left, below] = [this.shared(square), this.shared(beside), this.shared(under)];
     if (TREE_LEFT.has(id)) return { middle: 1, foot: 1 };
     if (TREE_RIGHT.has(id)) return TREE_LEFT.has(left) ? null : { middle: 0, foot: 1 };
@@ -146,7 +165,7 @@ export class Meadow {
     return made;
   }
   private shared(id: number): number { return (this.highland && HIGHLAND.get(id)) || id; }
-  isTreePart(square: number): boolean { const id = this.shared(square); return TREE_LEFT.has(id) || TREE_RIGHT.has(id) || CROWN_LEFT.has(id) || CROWN_RIGHT.has(id); }
+  isTreePart(square: number): boolean { if (this.ashen && ASH_TREES.has(square)) return true; const id = this.shared(square); return TREE_LEFT.has(id) || TREE_RIGHT.has(id) || CROWN_LEFT.has(id) || CROWN_RIGHT.has(id); }
   /** The ground this square's own picture shows behind the tree, if it is not simply more of what is around it. */
   behindTree(id: number): number { return BANKED.has(id) ? BANK : 0; }
   isTuft(id: number): boolean { return TUFTS.has(id); }
@@ -169,11 +188,12 @@ export class Meadow {
 
   /** One square of ground. `near` holds the three by three squares around it, with -1 where something stands on the ground. */
   square(near: number[], x: number, y: number, pixels: Square): HTMLCanvasElement {
-    const px = ((x % REPEAT) + REPEAT) % REPEAT, py = ((y % REPEAT) + REPEAT) % REPEAT, key = `${near.join()}:${px}:${py}`, known = this.squares.get(key);
+    const px = ((x % REPEAT) + REPEAT) % REPEAT, py = ((y % REPEAT) + REPEAT) % REPEAT, open = !near.some((id) => id >= 0 && this.pathed(id, pixels)), key = `${open ? '' : near.join()}:${px}:${py}`, known = this.squares.get(key);
     if (known) return known;
     if (this.squares.size > 3000) this.squares.clear();
-    const size = 16 * FINE, image = new ImageData(size, size), out = new Uint32Array(image.data.buffer), across = 16 * REPEAT * FINE, cover = this.spread(near, pixels);
-    for (let v = 0; v < size; v++) for (let u = 0; u < size; u++) {
+    const size = 16 * FINE, image = new ImageData(size, size), out = new Uint32Array(image.data.buffer), across = 16 * REPEAT * FINE, cover = open ? null : this.spread(near, pixels), all = cover?.every((v) => v === 1) ? this.path : cover ? null : this.lawn;
+    if (all) for (let v = 0; v < size; v++) { const from = (py * size + v) * across + px * size; out.set(all.subarray(from, from + size), v * size); }
+    else if (cover) for (let v = 0; v < size; v++) for (let u = 0; u < size; u++) {
       const at = (py * size + v) * across + px * size + u, mx = u / FINE, my = v / FINE, cx = Math.floor(mx), cy = Math.floor(my), fx = mx - cx, fy = my - cy;
       const c = (dx: number, dy: number) => cover[(cy + dy) * 17 + cx + dx] ?? 0;
       const amount = (c(0, 0) * (1 - fx) + c(1, 0) * fx) * (1 - fy) + (c(0, 1) * (1 - fx) + c(1, 1) * fx) * fy;
@@ -187,6 +207,14 @@ export class Meadow {
     made.getContext('2d')?.putImageData(image, 0, 0);
     this.squares.set(key, made);
     return made;
+  }
+
+  private pathed(id: number, pixels: Square): boolean {
+    const known = this.paths.get(id);
+    if (known !== undefined) return known;
+    const is = pixels(id).some((c) => this.material[c] === 1);
+    this.paths.set(id, is);
+    return is;
   }
 
   /** Path coverage from 0 to 1 at each corner of each map pixel, averaged over its surroundings. */
@@ -213,8 +241,11 @@ export class Meadow {
     return out;
   }
 
-  private weave(lawn: Colour, path: Colour): void {
-    const size = 16 * REPEAT * FINE, broad = noise(size, 4, 1), middle = noise(size, 12, 2), fine = noise(size, 48, 3), grain = noise(size, 96, 4);
+  private *weave(lawn: Colour, path: Colour): Generator<undefined, void, undefined> {
+    const size = 16 * REPEAT * FINE, broad = noise(size, 4, 1), middle = noise(size, 12, 2);
+    yield;
+    const fine = noise(size, 48, 3), grain = noise(size, 96, 4);
+    yield;
     const grey = (lawn[0] + lawn[1] + lawn[2]) / 3, rich = lawn.map((v) => grey + (v - grey) * 1.45) as Colour, soil = mix(path, SAND, 0.72);
     this.lawn = new Uint32Array(size * size);
     this.path = new Uint32Array(size * size);
@@ -225,6 +256,7 @@ export class Meadow {
       this.path[i] = join([soil[0] * earthy, soil[1] * earthy, soil[2] * earthy]);
       this.ragged[i] = m * 0.65 + f * 0.35;
     }
+    yield;
     this.blades(size, lawn);
   }
 
@@ -257,7 +289,7 @@ export class Meadow {
       out[y * W + x] = join([r * lit, g * lit, b * lit]);
     }
     const made = canvas(W, H);
-    made.getContext('2d')?.putImageData(image, 0, 0);
+    made.getContext('2d', { willReadFrequently: true })?.putImageData(image, 0, 0);
     return { image: made, w, h: shaped ? h * TREE_HEIGHT : h };
   }
 

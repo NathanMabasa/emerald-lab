@@ -1,4 +1,5 @@
 /** Emerald's world as solid models with real light, drawn by the graphics chip behind the game's own words and menus. */
+import { Pace } from './pace';
 import { Color, DataTexture, DirectionalLight, DoubleSide, HemisphereLight, Mesh, type MeshLambertMaterial, NearestFilter, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, RGBAFormat, SRGBColorSpace, Scene, Vector3, WebGLRenderer, type BufferAttribute } from 'three';
 import { Ahead } from './ahead';
 import { Den } from './den';
@@ -14,12 +15,14 @@ import { Steps } from './steps';
 import { type Actor, type MapView, type Memory, PEOPLE, World } from './world';
 
 const BORDER = 7, VIEW = 30, AWAY = 18.5, PICTURE = 64;
+// Rooms are seen from further off through a longer lens, so tables and beds keep their shape instead of narrowing away from us.
+const ROOM_VIEW = 16, STEP_BACK = Math.tan((VIEW * Math.PI) / 360) / Math.tan((ROOM_VIEW * Math.PI) / 360);
 /** Areas stay built until they cover this many squares together. A square takes about 12 KB, and a phone stops an app that takes too much. */
 const ROOMY = 7000;
 /** How long each picture may spend building: a little while walking, more when the hero is already there. */
-const IDLE = 3, HURRY = 14, APPEAR = 220;
+const IDLE = 3, HURRY = 14, UNSEEN = 100, MOST_UNSEEN = 1000, APPEAR = 220;
 // Looking down shortens people, so they are drawn a little taller to look right.
-const UPRIGHT = 1.2, SLOW = 21, PATIENCE = 70, STEADY = 3;
+const UPRIGHT = 1.2, STEADY = 3, NUDGE = 0.25;
 /** Best first. The picture steps down by itself when a phone cannot keep up. */
 const QUALITY = [{ sharp: 2, smooth: true, shadow: 2048 }, { sharp: 1.5, smooth: true, shadow: 2048 }, { sharp: 1.25, smooth: false, shadow: 1536 }, { sharp: 1, smooth: false, shadow: 1024 }, { sharp: 0.75, smooth: false, shadow: 1024 }] as const;
 const mix = (a: Color, b: Color, t: number) => a.clone().lerp(b, t);
@@ -66,7 +69,9 @@ export class Diorama {
   private land: Land | Hall | null = null;
   private glade: { of: string; scene: Glade | Den } | null = null;
   private size = '';
-  private slow = 0;
+  private readonly pace = new Pace(QUALITY.length);
+  /** The step the lights and the picture are set up for. */
+  private dressed = -1;
   private last = 0;
   private floor = 0;
   /** Seconds since the last picture. */
@@ -75,7 +80,6 @@ export class Diorama {
   private drawn = 0;
   private coming = '';
   private seen = 0;
-  private before = 0;
   /** Set when something could not be drawn, so the normal view takes over for good. */
   failed = false;
 
@@ -87,13 +91,13 @@ export class Diorama {
     this.renderer.debug.onShaderError = () => { this.failed = true; };
     this.outside.add(...this.lamps, this.lantern, this.motes[0].points, this.motes[0].wisps, this.steps.points);
     this.arena.add(this.motes[1].points, this.motes[1].wisps);
-    this.setQuality(0);
+    this.apply();
     canvas.addEventListener('webglcontextrestored', () => this.renew());
   }
 
   /** Throws away everything built, so it is built again. Needed when the phone takes the graphics chip away, because the pictures are kept only there. */
   renew(): void {
-    this.job = null;
+    this.drop();
     this.land?.group.removeFromParent();
     this.land = null;
     for (const l of this.lands.splice(0)) l.dispose();
@@ -109,9 +113,15 @@ export class Diorama {
   /** False while the phone has taken the graphics chip away, as it may when the app was in the background. */
   get ready(): boolean { return !this.failed && !this.renderer.getContext().isContextLost(); }
 
-  setQuality(step: number): void {
-    const own = QUALITY[step];
-    if (!own) return;
+  setQuality(step: number): void { this.pace.begin(step); this.apply(); }
+
+  /** Holds the drawing to what the phone's heat and battery allow. */
+  ease(fps: number, step: number, calm: boolean): void { this.pace.ease(fps, step, calm); this.apply(); }
+
+  private apply(): void {
+    const { step } = this.pace, own = QUALITY[step];
+    if (!own || step === this.dressed) return;
+    this.dressed = step;
     this.report.quality = step;
     this.size = '';
     for (const { sun } of this.lights) {
@@ -125,21 +135,28 @@ export class Diorama {
     }
   }
 
+  /** True while the hero's surroundings are still being built and only the dark shows. */
+  waiting = false;
+
   /** Draws the hero's surroundings. False while there is nothing built to show yet. */
   walk(memory: Memory, map: MapView, place: Setting, actors: Actor[], air: Air, dark: number, fade: number, now: number): boolean {
-    this.pace(now);
+    this.watch(now);
     const found = this.settle(memory, map, place);
-    if (!found) { this.blank(); this.dark = now; return false; }
+    this.waiting = !found;
+    // Pictures are slow to come while an area is built, which says nothing about how well this phone draws one.
+    if (!found) { this.blank(); this.dark = now; this.last = 0; return false; }
     const { land } = found;
     // Until a joined area is ready the hero walks on across the old one, which already shows its edge.
     if (found.x || found.z) map = { ...map, heroX: map.heroX + found.x, heroY: map.heroY + found.z };
     fade *= Math.min(1, (now - this.dark) / APPEAR);
     const x = map.heroX + BORDER + (120 - map.left) / 16, z = map.heroY + BORDER + (88 - map.top) / 16, time = now / 1000, aspect = this.fit(this.camera);
-    const high = land.heightAt(x, z);
-    this.floor += (high - this.floor) * 0.18;
-    const [cx, cz, near] = land instanceof Hall ? this.frame(land, x, z, aspect) : [x, z, 1], away = (AWAY / this.zoom) * near * Math.max(1, 1.5 / aspect), target = new Vector3(cx, this.floor + 0.55, cz - 0.2);
+    this.aloft = this.world.aloft(memory);
+    const high = land instanceof Land && land.raised(x, z, this.aloft) ? land.footAt(x, z, this.aloft) : land.heightAt(x, z);
+    this.floor += (high - this.floor) * (1 - 0.82 ** (this.step * 60));
+    const [cx, cz, near] = land instanceof Hall ? this.frame(land, x, z, aspect) : [x, z, 1], inside = land instanceof Hall, away = (AWAY / this.zoom) * near * Math.max(1, 1.5 / aspect) * (inside ? STEP_BACK : 1), view = inside ? ROOM_VIEW : VIEW, target = new Vector3(cx, this.floor + 0.55, cz - 0.2);
     this.camera.position.set(cx, target.y + Math.sin(PITCH) * away, target.z + Math.cos(PITCH) * away);
     this.camera.lookAt(target);
+    if (this.camera.fov !== view) { this.camera.fov = view; this.camera.updateProjectionMatrix(); }
     this.camera.updateMatrixWorld();
     const open = place === 'field', sunny = open ? air.calm * (1 - air.lamp) : 0, gold = open ? this.dusk(air) * air.calm : 0;
     this.shine(0, air, target, 14);
@@ -163,7 +180,7 @@ export class Diorama {
 
   /** Draws the battlefield behind the fighters. `pan`, `zoom` and `shake` follow the battle's own camera. */
   fight(memory: Memory, map: MapView, place: Setting, air: Air, view: { pan: number; zoom: number; shake: number }, fade: number, now: number): boolean {
-    this.pace(now);
+    this.watch(now);
     const time = now / 1000, scene = this.ground(memory, map, place);
     if (!scene) return false;
     this.fit(this.lens);
@@ -241,7 +258,7 @@ export class Diorama {
     info.reset();
     // Shadows cost as much as the picture itself. On a slower phone they are redrawn every other time, which nobody sees.
     shadowMap.autoUpdate = this.report.quality < 2;
-    shadowMap.needsUpdate = this.drawn++ % 2 === 0;
+    shadowMap.needsUpdate = this.drawn++ % 2 === 0 || this.lights.some(({ sun }) => sun.parent === scene && !sun.shadow.map);
     this.finish.render(this.renderer, scene, camera, finish);
     this.report.calls = info.render.calls;
     this.report.triangles = info.render.triangles;
@@ -252,7 +269,7 @@ export class Diorama {
     this.trod = now;
     if (far > 2) this.steps.clear();
     // The game's own splashes cover the water.
-    else if (far && land instanceof Land && !this.world.isWater(memory, map, map.heroX, map.heroY)) { const tone = land.tint(x, z); if (tone) this.steps.kick(x, land.heightAt(x, z), z, tone, land.tufted(x, z) ? 9 : 4); }
+    else if (far && land instanceof Land && !land.raised(x, z, this.aloft) && !this.world.isWater(memory, map, map.heroX, map.heroY)) { const tone = land.tint(x, z); if (tone) this.steps.kick(x, land.heightAt(x, z), z, tone, land.tufted(x, z) ? 9 : 4); }
     this.steps.update(this.step);
   }
 
@@ -305,9 +322,9 @@ export class Diorama {
     if (this.seen >= STEADY) {
       if (place === 'room') { const began = performance.now(), hall = new Hall(this.world.interior(memory, map)); this.report.built = performance.now() - began; if (hall.plan.key === key) return here(this.enter(hall)); hall.dispose(); }
       else {
-        if (this.job?.key !== key) this.job = { key, work: this.raise(memory, map), spent: 0, live: true };
-        // Nobody can see the old area through a door, so the new one may take as long as it needs behind the dark.
-        const land = this.advance(was ? HURRY : Infinity);
+        if (this.job?.key !== key) { this.drop(); this.job = { key, work: this.raise(memory, map), spent: 0, live: true }; }
+        // Nobody can see the old area through a door, so the new one may take big bites behind the dark. It still lets go in between, or a slow phone would stand still until it is done. Where pictures come seldom the bites are longer, so the building always gets half the time.
+        const land = this.advance(was ? Math.min(16, HURRY * this.pace.room) : Math.max(UNSEEN, Math.min(MOST_UNSEEN, performance.now() - this.worked)));
         if (land?.plan.key === key) return here(this.enter(land));
         if (land) { land.dispose(); this.seen = 0; }
       }
@@ -315,16 +332,29 @@ export class Diorama {
     return was && this.land ? { land: this.land, ...was } : null;
   }
 
+  /** Gives up on the area being built, and gives back the memory it had taken. */
+  private drop(): void { const { job } = this; this.job = null; job?.work.return(undefined as never); }
+
   private *raise(memory: Memory, map: MapView): Generator<undefined, Land, undefined> {
-    const land = yield* new Land(yield* this.second.draft(memory, map)).grow(this.nature);
-    // Sending the pictures to the graphics chip now saves a pause when they are first seen.
-    for (const t of land.pictures) { this.renderer.initTexture(t); yield; }
-    land.lighten();
-    return land;
+    const land = new Land(yield* this.second.draft(memory, map));
+    let whole = false;
+    try {
+      yield* land.grow(this.nature);
+      // Sending the pictures to the graphics chip now saves a pause when they are first seen.
+      for (const t of land.pictures) { this.renderer.initTexture(t); yield; }
+      land.lighten();
+      whole = true;
+      return land;
+    } finally { if (!whole) land.dispose(); }
   }
 
   /** Works on the area being built for a few thousandths of a second. */
   private advance(budget: number): Land | null {
+    try { return this.work(budget); } finally { this.worked = performance.now(); }
+  }
+  private worked = 0;
+
+  private work(budget: number): Land | null {
     const { job } = this, began = performance.now();
     if (!job) return null;
     for (;;) {
@@ -338,9 +368,9 @@ export class Diorama {
   private prepare(memory: Memory, map: MapView, place: Setting): void {
     if (place !== 'field') return;
     // This one reads the game as it runs, so it is only right while the hero is still in that area.
-    if (this.job?.live && this.job.key !== this.world.mapKey(memory, map)) this.job = null;
+    if (this.job?.live && this.job.key !== this.world.mapKey(memory, map)) this.drop();
     if (this.job) {
-      const land = this.advance(IDLE);
+      const land = this.advance(IDLE * this.pace.room);
       if (land) this.keep(land);
       return;
     }
@@ -368,6 +398,7 @@ export class Diorama {
     return land;
   }
 
+  private aloft = false;
   private place(land: Land | Hall, map: MapView, actors: Actor[], fade: number): void {
     let used = 0;
     shared.hero.value.set(0, 0, 0, 0);
@@ -384,15 +415,17 @@ export class Diorama {
       }
       (f.texture.image.data as Uint8Array).set(a.image.data);
       f.texture.needsUpdate = true;
-      const person = a.person || (a.h === 32 && a.w <= 32), size = (a.size ?? 1) * (person ? PEOPLE : 1), x = map.heroX + BORDER + (a.x + a.w / 2 - map.left) / 16, z = map.heroY + BORDER + (a.y + a.h - map.top) / 16, wide = (a.w / 16) * size, tall = (a.h / 16) * size * UPRIGHT, y = land.heightAt(x, z - 0.2);
+      const person = a.person || (a.h === 32 && a.w <= 32), size = (a.size ?? 1) * (person ? PEOPLE : 1), x = map.heroX + BORDER + (a.x + a.w / 2 - map.left) / 16, z = map.heroY + BORDER + (a.y + a.h - map.top) / 16, wide = (a.w / 16) * size, tall = (a.h / 16) * size * UPRIGHT, y = land.footAt(x, z, a.hero === true && this.aloft), fixed = a.fixed && land instanceof Hall ? land.spot(x, z) : null;
       f.mesh.visible = true;
       // The game has already darkened its people, and the finished picture is darkened again.
       f.mesh.material.color.setScalar(fade > 0.15 && fade < 1 ? fade ** -2.2 : 1);
-      f.mesh.castShadow = a.shadow || person;
+      f.mesh.castShadow = !fixed && (a.shadow || person);
       f.mesh.scale.set(wide, tall, 1);
       f.mesh.position.set(x, y + tall / 2 - 0.02, z - 0.12 - (a.behind ? 0.4 : 0) + used * 0.0005);
+      // Nearer along the line of sight: the same place in the picture, but clear of the surface behind.
+      if (fixed) f.mesh.position.set(x, fixed.y + tall / 2 + NUDGE * Math.tan(PITCH), fixed.z + NUDGE + used * 0.0005);
       if (!a.hero) continue;
-      this.hidden += ((land.hides(x, z) ? 1 : 0) - this.hidden) * 0.12;
+      this.hidden += ((land.hides(x, z) ? 1 : 0) - this.hidden) * (1 - 0.88 ** (this.step * 60));
       const body = new Vector3(x, y + 0.7, z), away = -body.clone().applyMatrix4(this.camera.matrixWorldInverse).z, seen = body.project(this.camera), { width, height } = this.canvas;
       shared.hero.value.set((seen.x * 0.5 + 0.5) * width, (seen.y * 0.5 + 0.5) * height, ((2.1 * this.hidden) / away) * (this.camera.projectionMatrix.elements[5] ?? 1) * height * 0.5, away);
       shared.feet.value.set(x, y, z - 0.2, 0);
@@ -425,22 +458,13 @@ export class Diorama {
     return aspect;
   }
 
-  /** Watches the time between pictures. Short hiccups are ignored; a phone that stays slow gets a lighter picture. */
-  private pace(now: number): void {
+  private watch(now: number): void {
     const took = now - this.last;
     this.last = now;
-    this.step = Math.max(0, Math.min(0.1, took / 1000));
+    this.step = took > 250 ? 1 / 60 : Math.max(0, Math.min(0.1, took / 1000));
     if (took <= 0 || took > 250) return;
-    this.report.frame += (took - this.report.frame) * 0.05;
-    this.slow = took > SLOW ? this.slow + 1 : Math.max(0, this.slow - 1);
-    if (this.slow < PATIENCE || !this.adapts) return;
-    this.slow = 0;
-    const step = this.report.quality;
-    if (!step) this.before = this.report.frame;
-    if (step < QUALITY.length - 1) { this.setQuality(step + 1); return; }
-    this.adapts = false;
-    // A lighter picture that is no faster means the phone itself is holding the pace, as in Low Power Mode.
-    if (this.report.frame > this.before * 0.85) this.setQuality(1);
+    this.pace.saw(took);
+    this.report.frame = this.pace.frame;
+    this.apply();
   }
-  adapts = true;
 }

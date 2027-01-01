@@ -4,7 +4,10 @@ import { Shell, texture } from './land';
 import { PITCH, release, surface } from './paint3d';
 import type { Interior } from './world';
 
-const TALL = 1.12, SILL = 10, THICK = 0.22, LEAN = Math.sin(PITCH), RISE = Math.cos(PITCH), STACKED = 1.15, PILLOW = 0.5, INSET = 7, STRAIGHT = 0.9;
+// Tables are a little lower than they were painted, so people behind one can still be seen.
+const TABLE = 0.7, TALL = 1.12, SILL = 10, THICK = 0.22, LEAN = Math.sin(PITCH), RISE = Math.cos(PITCH), STACKED = 1.15, PILLOW = 0.5, INSET = 7, STRAIGHT = 0.9;
+/** A machine behind a desk stands level with the desk and right at its far edge, where the desk's picture really begins. */
+const DESK_HIGH = (SILL / 16) * TALL, TO_THE_DESK = 0.5;
 
 export class Hall {
   readonly group = new Group();
@@ -14,7 +17,7 @@ export class Hall {
 
   constructor(readonly plan: Interior) {
     const { left, top, wide, tall, ground, upright, props, walls, pieces, sides, high } = plan;
-    const floor = new Shell(), wall = new Shell(), thing = new Shell(), card = new Shell(), plain = new Shell(), u = (x: number) => (x - left) / wide, v = (z: number) => 1 - (z - top) / tall;
+    const floor = new Shell(), wall = new Shell(), thing = new Shell(), card = new Shell(), perched = new Shell(), plain = new Shell(), u = (x: number) => (x - left) / wide, v = (z: number) => 1 - (z - top) / tall;
     floor.quad([[left, 0, top + tall], [left + wide, 0, top + tall], [left + wide, 0, top], [left, 0, top]], [[0, 0], [1, 0], [1, 1], [0, 1]]);
     for (const { x, top: from, end } of walls) {
       const h = plan.boxes.length ? high : (end - from) * TALL;
@@ -40,14 +43,14 @@ export class Hall {
       return null;
     };
     const flank = (points: [number, number, number][], tone: readonly [number, number, number]) => { plain.quad(points, []); plain.colour.splice(-12, 12, ...[0, 1, 2, 3].flatMap(() => tone.map((v) => v * 0.55))); };
-    const show = (x: number, front: number, from: number, end: number) => {
+    const show = (x: number, front: number, from: number, end: number, shell = card) => {
       const h = (end - from) * RISE, back = front - (end - from) * LEAN;
-      card.quad([[x, 0, front], [x + 1, 0, front], [x + 1, h, back], [x, h, back]], [[u(x), v(end)], [u(x + 1), v(end)], [u(x + 1), v(from)], [u(x), v(from)]]);
+      shell.quad([[x, 0, front], [x + 1, 0, front], [x + 1, h, back], [x, h, back]], [[u(x), v(end)], [u(x + 1), v(end)], [u(x + 1), v(from)], [u(x), v(from)]]);
     };
-    for (const { x, top: from, start, end, openLeft, openRight, upstanding, holds = [] } of pieces) {
+    for (const { x, top: from, start, end, openLeft, openRight, upstanding, raised, holds = [] } of pieces) {
       const front = end - 0.06;
-      if (upstanding) { show(x, front, from, end); continue; }
-      const far = from < start ? start - PILLOW : start + 0.04, sill = SILL / 16, h = sill * TALL, seam = end - sill, back = start + 0.04;
+      if (upstanding) { show(x, raised ? front + TO_THE_DESK : front, from, end, raised ? perched : card); continue; }
+      const far = from < start ? start - PILLOW : start + 0.04, sill = SILL / 16, h = sill * TALL * (holds.length || from < start ? 1 : TABLE), seam = end - sill, back = start + 0.04;
       thing.quad([[x, 0, front], [x + 1, 0, front], [x + 1, h, front], [x, h, front]], [[u(x), v(end)], [u(x + 1), v(end)], [u(x + 1), v(seam)], [u(x), v(seam)]]);
       thing.quad([[x, h, front], [x + 1, h, front], [x + 1, h, far], [x, h, far]], [[u(x), v(seam)], [u(x + 1), v(seam)], [u(x + 1), v(from)], [u(x), v(from)]]);
       for (const t of holds) {
@@ -62,7 +65,8 @@ export class Hall {
       }
     }
     for (const { x, z } of plan.seats) {
-      show(x, z + 0.94, z, z + 1);
+      // Whoever sits here is drawn in front of the seat, as in the game.
+      show(x, z + 0.8, z, z + 1);
     }
     for (const b of plan.boxes) {
       const h = (b.end - b.seam) * STACKED, over = b.end - (b.seam - b.top), l = b.left + 0.01, r = b.right - 0.01, tone = sideOf(b.left + 3 / 16, 1, b.seam, b.end)?.tone ?? [0.2, 0.2, 0.24];
@@ -71,9 +75,10 @@ export class Hall {
       flank([[l, 0, over], [l, 0, b.end], [l, h, b.end], [l, h, over]], tone);
       flank([[r, 0, b.end], [r, 0, over], [r, h, over], [r, h, b.end]], tone);
     }
-    const add = (shell: Shell, from: HTMLCanvasElement | null, casts: boolean, stood = false) => {
+    const add = (shell: Shell, from: HTMLCanvasElement | null, casts: boolean, stood = false, lift = 0) => {
       if (!shell.index.length) return;
       const map = from && texture(from, true), mesh = new Mesh(shell.geometry(), surface({ map, vertexColors: true, side: DoubleSide, ...(map ? { alphaTest: 0.5 } : {}), thins: casts, card: stood }));
+      mesh.position.y = lift;
       mesh.castShadow = casts;
       mesh.receiveShadow = true;
       if (map) this.made.push(map);
@@ -84,9 +89,20 @@ export class Hall {
     add(plain, null, false);
     add(thing, props, true);
     add(card, props, true, true);
+    // Cards sort by their height above their own foot, so a raised one is lifted whole.
+    add(perched, props, true, true, DESK_HIGH);
   }
 
   heightAt(_x: number, _z: number): number { return 0; }
+  footAt(_x: number, _z: number, _aloft: boolean): number { return 0; }
+
+  /** Where a dot painted on an upright machine or screen ended up in the solid room. `row` is its place in the artwork, in squares. */
+  spot(x: number, row: number): { y: number; z: number } | null {
+    const middle = row - 0.25, piece = this.plan.pieces.filter((p) => p.upstanding && x >= p.x && x < p.x + 1 && middle > p.top && middle <= p.end).sort((a, b) => b.end - a.end)[0];
+    if (!piece) return null;
+    // Upright pictures lean back but count as standing straight, so the dot moves to the front of them along the line of sight.
+    return { y: (piece.raised ? DESK_HIGH : 0) + (piece.end - row) / RISE, z: piece.end - 0.06 + (piece.raised ? TO_THE_DESK : 0) };
+  }
 
   /** True when a tall piece of furniture nearer the camera stands over this spot. */
   hides(x: number, z: number): boolean {

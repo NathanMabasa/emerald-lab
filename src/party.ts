@@ -21,6 +21,27 @@ export interface Member {
   gender: '♂' | '♀' | ''; types: number[]; stats: number[]; moves: Move[]; item: string;
 }
 
+/** Someone kept in a box. The game stores less about them than about the team. */
+export interface Stored { dex: number; shiny: boolean; egg: boolean; name: string; gender: Member['gender']; types: number[]; item: string }
+export const STORED_SIZE = 80;
+
+export function readStored(u8: Uint8Array, at: number, rom: number): Stored | null {
+  const view = new DataView(u8.buffer), id = view.getUint32(at, true), owner = view.getUint32(at + 4, true);
+  if (!id && !owner) return null;
+  const growth = (view.getUint32(at + 32 + (SPECIES_BLOCK[id % 24] ?? 0) * 12, true) ^ id ^ owner) >>> 0, species = growth & 0xffff, item = growth >>> 16;
+  if (species < 1 || species > LAST_SPECIES) return null;
+  const about = rom + SPECIES + species * SPECIES_SIZE, ratio = u8[about + GENDER] ?? NO_GENDER;
+  return {
+    dex: view.getUint16(rom + NATIONAL_NUMBER + (species - 1) * 2, true),
+    shiny: ((id >>> 16) ^ (id & 0xffff) ^ (owner >>> 16) ^ (owner & 0xffff)) < 8,
+    egg: ((u8[at + 0x13] ?? 0) & EGG) !== 0,
+    name: words(u8, at + 8, 10),
+    gender: ratio === NO_GENDER ? '' : ratio === ALWAYS_MALE ? '♂' : ratio === ALWAYS_FEMALE || (id & 0xff) < ratio ? '♀' : '♂',
+    types: [...new Set([u8[about + TYPES] ?? 0, u8[about + TYPES + 1] ?? 0])],
+    item: item && item <= LAST_ITEM ? words(u8, rom + ITEMS + item * ITEM_SIZE, 14) : '',
+  };
+}
+
 export function readParty(u8: Uint8Array, wram: number, rom: number): Member[] {
   const view = new DataView(u8.buffer), team: Member[] = [];
   const text = (at: number, limit: number) => words(u8, at, limit);

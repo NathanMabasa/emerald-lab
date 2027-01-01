@@ -1,7 +1,7 @@
 /** Works out what the next area looks like from the cartridge alone, the way the game itself will lay it out, so it can be built before the hero walks in. */
 import type { MapView, Memory } from './world';
 
-const HEADER = 0x37318, HEADER_SIZE = 0x1c, GROUPS = 0x486578, ROM_SIZE = 0x1000000, WORK = 0x40000, GRID = 0x10000, EDGE = 7, UNDEFINED = 0x3ff, NEAR = 14;
+const HEADER = 0x37318, HEADER_SIZE = 0x1c, GROUPS = 0x486578, ROM_SIZE = 0x1000000, WORK = 0x40000, GRID = 0x10000, EDGE = 7, UNDEFINED = 0x3ff, NEAR = 22;
 const SOUTH = 1, NORTH = 2, WEST = 3, EAST = 4;
 interface Link { way: number; shift: number; header: number }
 export interface Next { memory: Memory; map: MapView; place: number }

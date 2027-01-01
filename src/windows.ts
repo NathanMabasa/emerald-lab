@@ -74,9 +74,13 @@ export class Windows {
   /** Whether a small window was open, and whether it held a list to pick from. */
   private box = false;
   private pointed = false;
+  private careful = false;
+  /** Whether the window in front holds a list to pick from. */
+  get listing(): boolean { return this.pointed; }
 
-  /** Lifts every window the game has open on one layer, keeping its words and giving them our frame. With `asks`, a small window without a list is a number to set, so the page behind it cannot be tapped. */
-  draw(g: G, pixel: BackgroundPixel, bg: number, firstBank: number, asks = false): void {
+  /** Lifts every window the game has open on one layer, keeping its words and giving them our frame. With `asks`, a small window without a list is a number to set, so the page behind it cannot be tapped. With `careful`, a tap on YES or NO points at it and a second tap chooses, for questions that cannot be taken back. */
+  draw(g: G, pixel: BackgroundPixel, bg: number, firstBank: number, asks = false, careful = false): void {
+    this.careful = careful;
     const image = new ImageData(W, H), px = new Uint32Array(image.data.buffer), tiles = new Uint8Array(COLUMNS * ROWS);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const c = pixel(bg, x, y), v = c & 15, bank = c >> 4;
@@ -97,6 +101,7 @@ export class Windows {
       if (!c) { used[at] = (used[at] ?? 0) | HOLE; continue; }
       used[at] = (used[at] ?? 0) | (c >> 4 === MAP_WINDOW_BANK && (c & 15) < FRAME_COLOURS ? INSIDE : OTHER);
     }
+    this.careful = false;
     const spread: number[] = [], frame = new Uint8Array(tiles.length);
     used.forEach((kind, at) => { if (kind === INSIDE) { tiles[at] = MAP_WINDOW_BANK; spread.push(at); } });
     for (let at = spread.pop(); at !== undefined; at = spread.pop()) {
@@ -195,6 +200,7 @@ export class Windows {
   private lines(px: Uint32Array, arrow: number, from: number, left: number, top: number, right: number, bottom: number): void {
     taps.front();
     this.pointed = true;
+    const careful = this.careful && bottom - top === LINE * 2;
     const met = new Map<number, number>();
     for (let n = -Math.ceil((from - top) / LINE); from + n * LINE < bottom - LINE / 2; n++) {
       const y = from + n * LINE, starts: number[] = [];
@@ -214,7 +220,7 @@ export class Windows {
       starts.forEach((x, k) => {
         const begin = k ? x - ARROW_WIDE : left - 5, end = (starts[k + 1] ?? right + 5 + ARROW_WIDE) - ARROW_WIDE, next = n ? n < 0 ? 'Up' : 'Down' : k === main ? 'A' : k < main ? 'Left' : 'Right';
         // It may be a price and not a choice of its own. Then the arrow will not go there, and the line itself is meant.
-        taps.add(`${name} ${k}`, begin * SCALE, y * SCALE - 4, (end - begin) * SCALE, LINE * SCALE, next, false, k === main ? undefined : `${name} ${main}`);
+        taps.add(`${name} ${k}`, begin * SCALE, y * SCALE - 4, (end - begin) * SCALE, LINE * SCALE, next, careful, k === main ? undefined : `${name} ${main}`);
       });
     }
   }
