@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export const NAME = /^(BPEE-[0-9a-f]{8}(\.ss[0-9]|(-online)?(_auto\.ss|\.sav)|-online_(lost|last)\.ss)|emerald-(modded|online)\.sav|hero\.json)$/;
+export const NAME = /^(BPEE-[0-9a-f]{8}(\.ss[0-9]|(-online)?(_(auto|lost|last)\.ss|\.sav))|emerald-(modded|online)\.sav|hero\.json)$/;
 const LIMIT = 1024 * 1024, KEEP_OLD_AFTER = 10 * 60_000;
 
 /** Keeps the game's saves as files in this project, so clearing the browser cannot lose them. Development server only. */
