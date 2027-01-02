@@ -10,6 +10,9 @@ const OURS = '#4aa8ff', THEIRS = '#ff5d6c';
 // Two colours that together identify each of the game's health box palettes.
 const BOX_MARK: readonly [number, number] = [0x6fff, 0x00e4], BAR_MARK: readonly [number, number] = [0x7fff, 0x3edf];
 
+/** The thin tray under each trainer's row of balls wears the same colours as a health box. We draw the balls ourselves. */
+const TRAY = 14;
+
 export type Skin = 'box' | 'bar' | null;
 interface Box { left: number; right: number; top: number; bottom: number }
 
@@ -24,7 +27,7 @@ export class Panels {
 
   /** Draws one side's health boxes on a canvas of their own, one under the other. */
   lift(to: HTMLCanvasElement, from: HTMLCanvasElement, ours: boolean): void {
-    const boxes = [...this.boxes].filter(([key, b]) => key.startsWith('ours') === ours && b.right - b.left > 80).map(([, b]) => b).sort((a, b) => a.top - b.top), g = to.getContext('2d');
+    const boxes = [...this.boxes].filter(([key, b]) => key.startsWith('ours') === ours && b.right - b.left > 80 && b.bottom - b.top > TRAY).map(([, b]) => b).sort((a, b) => a.top - b.top), g = to.getContext('2d');
     const wide = Math.max(0, ...boxes.map((b) => b.right - b.left)), tall = boxes.reduce((sum, b) => sum + b.bottom - b.top + 4, 0);
     to.hidden = !boxes.length;
     if (!g || !boxes.length) return;

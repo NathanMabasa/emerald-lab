@@ -26,9 +26,9 @@ const UPRIGHT = `{ const float lean = ${Math.tan(PITCH).toFixed(6)};
   vec4 stood = projectionMatrix * modelViewMatrix * vec4(position.x, position.y * (1.0 + lean * lean), position.z + position.y * lean, 1.0);
   gl_Position.z = stood.z / stood.w * gl_Position.w; }`;
 
-export function surface(options: MeshLambertMaterialParameters & { sway?: keyof typeof SWAY; thins?: boolean; leafy?: boolean; lawn?: boolean; pools?: boolean; card?: boolean }): MeshLambertMaterial {
-  const { sway = 'none', thins = false, leafy = false, lawn = false, pools = false, card = false, ...rest } = options, material = new MeshLambertMaterial(rest);
-  if (sway !== 'none' || thins || leafy || lawn || pools || card) {
+export function surface(options: MeshLambertMaterialParameters & { sway?: keyof typeof SWAY; thins?: boolean; leafy?: boolean; lawn?: boolean; pools?: boolean; card?: boolean; ripples?: boolean; spray?: { from: number; to: number; rise: number } }): MeshLambertMaterial {
+  const { sway = 'none', thins = false, leafy = false, lawn = false, pools = false, card = false, ripples = false, spray, ...rest } = options, material = new MeshLambertMaterial(rest);
+  if (sway !== 'none' || thins || leafy || lawn || pools || card || ripples || spray) {
     material.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, { uTime: shared.time, uWind: shared.wind, uHero: shared.hero, uFeet: shared.feet, uDapple: shared.dapple });
       if (sway !== 'none') {
@@ -44,6 +44,13 @@ export function surface(options: MeshLambertMaterialParameters & { sway?: keyof 
           }
           #endif`);
       }
+      if (spray) shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime, uWind; attribute vec3 flight;').replace('#include <begin_vertex>', `#include <begin_vertex>
+          { float t = fract(uTime * 0.85 + flight.z); transformed += vec3(flight.x * t + uWind * 0.05 * t * t, mix(${spray.from.toFixed(3)}, ${spray.to.toFixed(3)}, t * t) + ${(spray.rise * 4).toFixed(3)} * t * (1.0 - t) * (1.0 - length(flight.xy) * 0.7), flight.y * t); }`);
+      if (ripples) {
+        shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vPool;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvPool = position.xz;');
+        shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uTime; varying vec2 vPool;').replace('#include <map_fragment>', `#include <map_fragment>
+          { vec2 dot16 = floor(vPool * 16.0) / 16.0; float far = length(dot16), wave = sin(far * 17.0 - uTime * 3.2 + sin(atan(dot16.y, dot16.x) * 3.0) * 0.7); diffuseColor.rgb *= 1.0 - 0.16 * step(wave, -0.62); diffuseColor.rgb += vec3(0.16, 0.2, 0.2) * step(0.8, wave); }`);
+      }
       if (card) shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>\n${UPRIGHT}`);
       if (leafy) shader.fragmentShader = shader.fragmentShader.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;').replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\nnormal = normalize( vNormal );\n#endif');
       if (lawn) shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>\n${LAWN}`).replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = sunlit(diffuseColor.rgb);');
@@ -53,7 +60,7 @@ export function surface(options: MeshLambertMaterialParameters & { sway?: keyof 
       }
       if (thins) shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uHero;').replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${THIN}`);
     };
-    material.customProgramCacheKey = () => `${sway}${thins}${leafy}${lawn}${pools}${card}`;
+    material.customProgramCacheKey = () => `${sway}${thins}${leafy}${lawn}${pools}${card}${ripples}${spray ? `${spray.from},${spray.to},${spray.rise}` : ''}`;
   }
   return material;
 }

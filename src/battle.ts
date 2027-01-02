@@ -4,7 +4,7 @@ import { Glory } from './glory';
 import { type Look, battleColour } from './hero';
 import { Panels } from './panels';
 import { taps } from './taps';
-import { ACCENT, TALL, WIDE, Windows, room, stage } from './windows';
+import { ACCENT, TALL, TEXT, TEXT_SHADOW, WIDE, Windows, room, stage } from './windows';
 import { unpack } from './world';
 
 /** Draws the running battle over the 3D map: everything the game shows except its own flat backdrop. */
@@ -28,6 +28,13 @@ const SLIDES = 3600, LOW_HEALTH = 0.25, NEARER = 1.4, THROW_STEPS = [2, 22, 48, 
 interface Fighter { species: number; hp: number; max: number; asleep: boolean }
 interface Place { x: number; y: number; pa: number; pb: number; pc: number; pd: number; flip: boolean; tile: number; bank: number; alpha: number; caught: boolean }
 interface Stand { key: string; bottom: number }
+
+/** Where the game's small box with YES and NO begins, in its own pixels. */
+const ANSWERS_LEFT = 180;
+export const asksYesNo = (arrow: { left: number; top: number } | null): boolean => arrow !== null && arrow.left >= ANSWERS_LEFT && arrow.top < TEXT_TOP;
+
+/** The box that lists what a new level brought, in the game's own pixels, and its colours: letters, paper and their shadow. */
+const GROWN = { left: 152, right: 232, top: 64, bottom: 152, ink: 0x5d, paper: 0x5e, shadow: 0x5f }, GROWN_AT = { x: 600, y: 172, size: 3 };
 
 export class Battle {
   private readonly picture = Object.assign(document.createElement('canvas'), { width: W, height: H });
@@ -104,12 +111,18 @@ export class Battle {
     this.panels.light = this.apart !== null;
     const beside = this.apart ? new ImageData(W, H) : null, hud = this.hud = beside && new Uint32Array(beside.data.buffer);
     if (now - this.began >= SLIDES) this.grand = false;
-    const sliding = this.grand;
-    const layers = (sliding ? [0] : [0, 1, 2]).filter((bg) => display & (0x100 << bg)).map((bg) => ({ bg, priority: (m.u16[io + 4 + bg] ?? 0) & 3 }));
+    const sliding = this.grand, grown = beside !== null && this.grew(pixel);
+    const covered: [number, number, number][] = [];
+    const layers = (sliding ? [0] : [0, 1, 2]).filter((bg) => display & (0x100 << bg) && !(grown && bg === 1)).map((bg) => ({ bg, priority: (m.u16[io + 4 + bg] ?? 0) & 3 }));
     for (let priority = 3; priority >= 0; priority--) {
       for (const { bg } of layers.filter((l) => l.priority === priority).reverse()) {
         const alpha = soft && blend & (1 << bg) ? front : 1;
-        if (bg === 0) { this.panels.text((x, y) => pixel(0, x, y), allowed, colours, (i, c) => { if (c) this.put(hud && i >= TEXT_TOP * W ? hud : px, i, c, c >>> 24 === 255 ? alpha : 0.92); }); continue; }
+        if (bg === 0) { this.panels.text((x, y) => pixel(0, x, y), allowed, colours, (i, c) => {
+          if (!c) return;
+          const before = px[i] ?? 0;
+          this.put(hud && i >= TEXT_TOP * W ? hud : px, i, c, c >>> 24 === 255 ? alpha : 0.92);
+          if (beside && i < TEXT_TOP * W && i % W >= ANSWERS_LEFT) covered.push([i, before, px[i] ?? 0]);
+        }); continue; }
         for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
           const i = y * W + x;
           if (!((allowed[i] ?? 0) & (1 << bg))) continue;
@@ -126,14 +139,33 @@ export class Battle {
       g.imageSmoothingEnabled = true;
       g.drawImage(this.spare, 0, 0, W, TEXT_TOP, -room.left, -(wide * TEXT_TOP / W - TALL) / 2 - 60, wide, wide * TEXT_TOP / W);
     }
+    // Our own YES and NO buttons stand where the game opens its small box.
+    if (beside && asksYesNo(this.panels.arrow)) for (const [i, before, drawn] of covered) if (px[i] === drawn) px[i] = before;
     this.panels.draw(g, now, this.fade(m), beside !== null);
     if (beside && this.apart) this.settle(beside, this.apart);
     this.picture.getContext('2d')?.putImageData(this.image, 0, 0);
     g.imageSmoothingEnabled = false;
     g.drawImage(this.picture, 0, 0, W * SCALE, H * SCALE);
     if (display & 0xe000 && !glow && !sliding) this.widen(g, allowed);
+    if (grown) this.growth(g, pixel);
     this.glory.draw(g, now);
     this.drawDanger(g, now);
+  }
+
+  private grew(pixel: BackgroundPixel): boolean {
+    return [GROWN.left, GROWN.right - 1].every((x) => [GROWN.top, GROWN.bottom - 1].every((y) => pixel(1, x, y) === GROWN.paper));
+  }
+
+  /** The game hangs this box over its words, which would hide half of it behind ours. It goes on a panel of ours, clear of the words and of both health plates. */
+  private growth(g: CanvasRenderingContext2D, pixel: BackgroundPixel): void {
+    const w = GROWN.right - GROWN.left, h = GROWN.bottom - GROWN.top, words = new ImageData(w, h), px = new Uint32Array(words.data.buffer), pen = this.spare.getContext('2d'), { x, y, size } = GROWN_AT, wide = w * size, tall = h * size;
+    for (let i = 0; i < w * h; i++) { const c = pixel(1, GROWN.left + (i % w), GROWN.top + Math.floor(i / w)); if (c === GROWN.ink || c === GROWN.shadow) px[i] = c === GROWN.ink ? TEXT : TEXT_SHADOW; }
+    g.fillStyle = 'rgba(9, 13, 24, 0.55)'; g.fillRect(x - 10, y - 2, wide + 32, tall + 16);
+    g.fillStyle = '#1a2338'; g.fillRect(x - 16, y - 8, wide + 32, tall + 16);
+    g.fillStyle = ACCENT; g.fillRect(x - 16, y - 8, wide + 32, 4);
+    pen?.clearRect(0, 0, W, TEXT_TOP);
+    pen?.putImageData(words, 0, 0);
+    g.drawImage(this.spare, 0, 0, w, h, x, y, wide, tall);
   }
 
   /** The game shuts its picture away with black at the start of a battle. On a wide screen the black goes on to both edges. */
@@ -191,7 +223,7 @@ export class Battle {
   /** While a Pokemon evolves the game may ask yes or no, with its own arrow in the box on the right. */
   answers(): void {
     const { arrow } = this;
-    if (!arrow || arrow.left < 180 || arrow.top >= TEXT_TOP) return;
+    if (!arrow || !asksYesNo(arrow)) return;
     const now = arrow.top >= 80 ? 1 : 0;
     ['yes', 'no'].forEach((name, n) => taps.line(name, n, now, 740, 264 + n * 64, 220, 64));
   }

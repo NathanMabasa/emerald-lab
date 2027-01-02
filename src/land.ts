@@ -1,12 +1,15 @@
 /** Builds a solid model of one outdoor map: ground with real banks, houses with walls and roofs, trees, grass and signs. One square is one unit. */
 import { BufferAttribute, BufferGeometry, CanvasTexture, type Color, DoubleSide, FrontSide, Group, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, NearestFilter, Object3D, SRGBColorSpace, type Texture, Vector3 } from 'three';
 import { type Face, hedge, rail } from './fences';
+import { FOUNTAIN_SIDE, fountain } from './fountain';
+import { frontage } from './frontage';
+import { Sheet } from './sheet';
 import type { Nature, Shape } from './nature';
 import { paint, release, scatter, smooth, surface } from './paint3d';
 import { Village } from './village';
 import { type Blueprint, CRAG, FLAT, WET } from './world';
 
-const BUSY = 22, BANK = 0.7, RISE = 5, FINE = 3, CHUNK = 12, WALL = 2.45, FAINT = 0.02, GHOST = 0.08,
+const BUSY = 22, BANK = 0.7, RISE = 5, FINE = 3, CHUNK = 12, WALL = 2.45, STOREY = 1, REACH = 1.8, SIDING = 8, FAINT = 0.02, GHOST = 0.08,
   // The camera looks down at 41 degrees, so rock that climbs more gently than this never hides whoever is behind it.
   CLIMB = 0.66, PEAK = 1.9, LUMP = 0.24, FOOT = 0.06;
 /** Pictures from the game always face the camera. */
@@ -159,9 +162,14 @@ export class Land {
     yield;
     this.sample = this.shrink();
     yield* this.lay();
+    const pen = this.plan.upright.getContext('2d', { willReadFrequently: true });
+    this.sheet = pen && new Sheet(pen);
+    yield;
     yield* this.build();
     yield* this.stand();
+    this.sheet = null;
     yield;
+    for (const { x, z, art } of this.plan.fountains) { const { group, made } = fountain(art); group.position.set(x + FOUNTAIN_SIDE / 2, this.rise(x + FOUNTAIN_SIDE / 2, z + FOUNTAIN_SIDE), z + FOUNTAIN_SIDE / 2); this.group.add(group); this.made.push(...made); yield; }
     if (this.plan.village) { this.village = new Village(this.plan, this.plan.village, (x, z) => this.heightAt(x, z)); this.group.add(this.village.group); this.made.push(...this.village.made); yield; }
     yield* plant(this.group, this.scenery(), shapes, nature.leaf, colour.wood);
     for (const [name, parts] of shapes) for (const [i, part] of parts.entries()) if (part.geometry !== nature.models.get(name)?.[i]?.geometry) this.made.push(part.geometry, ...(part.picture ? [part.picture] : []));
@@ -245,6 +253,8 @@ export class Land {
 
   set lit(lamp: number) { for (const look of [this.windows, ...this.bodies.map((h) => h.glass)]) look.emissiveIntensity = lamp * 2.6; }
 
+  /** The artwork of everything that stands, held only while it is being built from. */
+  private sheet: Sheet | null = null;
   private sample: Uint8ClampedArray | null = null;
   /** One dot for every square of ground. */
   private shrink(): Uint8ClampedArray | null {
@@ -284,7 +294,7 @@ export class Land {
   }
 
   /** Some houses have a smaller upper floor standing on a wide lower roof. Its edges are found in the artwork, in the game's pixels. */
-  private storey(from: CanvasRenderingContext2D, column: number, row: number, wide: number, tall: number): { left: number; right: number; shoulder: number; roof: number; wall: number } | null {
+  private storey(from: Sheet, column: number, row: number, wide: number, tall: number): { left: number; right: number; shoulder: number; roof: number; wall: number } | null {
     const px = from.getImageData(column, row, wide, tall).data, solid = (x: number, y: number) => (px[(y * wide + x) * 4 + 3] ?? 0) > 0, rows = Array.from({ length: tall }, (_, y) => y), across = Array.from({ length: wide }, (_, x) => x);
     const shoulder = rows.find((y) => across.filter((x) => solid(x, y)).length > wide * 0.94) ?? 0, above = across.filter((x) => solid(x, shoulder >> 1)), left = above[0] ?? 0, right = (above[above.length - 1] ?? 0) + 1;
     if (shoulder < 8 || left < 4 || wide - right < 4) return null;
@@ -295,7 +305,7 @@ export class Land {
   }
 
   /** Roofs are drawn with an empty strip on top and with cut corners. Returns how many rows are empty, and carries the tiles out to both sides below that, so no one sees through the roof. */
-  private tile(from: CanvasRenderingContext2D, column: number, row: number, wide: number, tall: number): number {
+  private tile(from: Sheet, column: number, row: number, wide: number, tall: number): number {
     const image = from.getImageData(column, row, wide, tall), px = new Uint32Array(image.data.buffer), filled = (y: number) => px.subarray(y * wide, (y + 1) * wide).filter((c) => c >>> 24).length;
     let empty = 0;
     while (empty < tall >> 1 && filled(empty) < wide * 0.6) empty++;
@@ -313,8 +323,8 @@ export class Land {
   }
 
   /** The stretch of a front wall nearest one end that changes least from side to side, for the walls round the corner. Doors, windows and cut corners change too much. */
-  private plank(from: CanvasRenderingContext2D, column: number, row: number, tall: number, turn: number): { from: number; to: number } {
-    const near = 16, across = 6, px = from.getImageData(turn > 0 ? column : column + 16 - near, row, near, tall).data, step = Array.from({ length: near }, (_, x) => {
+  private plank(from: Sheet, column: number, row: number, tall: number, turn: number): { from: number; to: number } {
+    const near = 16, across = SIDING, px = from.getImageData(turn > 0 ? column : column + 16 - near, row, near, tall).data, step = Array.from({ length: near }, (_, x) => {
       let sum = 0;
       for (let y = 2; y < tall - 2 && x + 1 < near; y++) for (let k = 0; k < 4; k++) sum += Math.abs((px[(y * near + x) * 4 + k] ?? 0) - (px[(y * near + x + 1) * 4 + k] ?? 0));
       return sum;
@@ -327,7 +337,7 @@ export class Land {
   }
 
   /** Machinery painted on a big roof is lifted off to stand by itself, and the tiles beside it close the gap. */
-  private unbolt(from: CanvasRenderingContext2D, column: number, row: number, wide: number, tall: number): { px: Uint32Array; wide: number; tall: number; at: number; down: number } | null {
+  private unbolt(from: Sheet, column: number, row: number, wide: number, tall: number): { px: Uint32Array; wide: number; tall: number; at: number; down: number } | null {
     const image = from.getImageData(column, row, wide, tall), px = new Uint32Array(image.data.buffer), metal = (c: number) => { const r = c & 255, g = (c >> 8) & 255, b = (c >> 16) & 255; return c >>> 24 && b >= r && b >= g && r + g + b > 300 && r + g + b < 740; };
     const spans = Array.from({ length: tall }, (_, y) => { const on = Array.from({ length: wide }, (_, x) => x).filter((x) => metal(px[y * wide + x] ?? 0) && x > 3 && x < wide - 3); return on.length > 5 ? [Math.max(0, (on[0] ?? 0) - 1), Math.min(wide - 1, (on[on.length - 1] ?? 0) + 1)] as const : null; }), used = spans.flatMap((s, y) => (s ? [y] : []));
     const first = Math.min(...spans.map((s) => s?.[0] ?? wide)), last = Math.max(...spans.map((s) => s?.[1] ?? 0)), down = used[0] ?? 0, high = (used[used.length - 1] ?? 0) - down + 2, across = last - first + 1;
@@ -348,50 +358,59 @@ export class Land {
       yield;
       const first = house[0], last = house[house.length - 1], shell = new Shell();
       if (!first || !last) continue;
-      const middle = (first.x + last.x + 1) / 2, start = Math.min(...house.map((c) => c.top)), front = Math.max(...house.map((c) => c.front)), eaves = Math.min(...house.map((c) => c.eaves)), deep = Math.max(1.5, front - start - 0.4), rows = Math.max(1, eaves - start), pen = upright.getContext('2d', { willReadFrequently: true }), upper = pen && this.storey(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16)), empty = pen && !upper ? this.tile(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16)) / 16 : 0, crest = start + (upper ? upper.shoulder / 16 : empty), rise = upper ? 1.15 : Math.min(2, (rows - empty) * (house.length > 6 ? 0.42 : 0.56));
-      const ridge = front - deep * 0.76, back = front - deep, lip = front + 0.34, eave = WALL - 0.12, spread = (x: number) => middle + (x - middle) * 1.06;
+      const middle = (first.x + last.x + 1) / 2, start = Math.min(...house.map((c) => c.top)), { front, eaves, storeys, out, brink } = frontage(house), high = WALL + storeys * STOREY, deep = Math.max(1.5, front - start - 0.4), rows = Math.max(1, eaves - start), pen = this.sheet, upper = pen && this.storey(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16)), empty = pen && !upper ? this.tile(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16)) / 16 : 0, crest = start + (eaves - start < 1 ? 0.06 : upper ? upper.shoulder / 16 : empty), rise = upper ? 1.15 : Math.min(2, (rows - empty) * (house.length > 6 ? 0.42 : 0.56));
+      const ridge = front - deep * 0.76, back = front - deep, lip = front + 0.34, eave = high - 0.12, spread = (x: number) => middle + (x - middle) * 1.06;
       const machine = pen && house.length > 6 && this.unbolt(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16));
       yield;
       const body = new Group();
       if (machine) {
         const t = 1 - machine.down / (rows * 16), metal = new Shell();
-        thicken(metal, machine.px, machine.wide, machine.tall, first.x + machine.at / 16, eave + (WALL + rise - eave) * t - 0.12, lip + (ridge - lip) * t, 0.9);
+        thicken(metal, machine.px, machine.wide, machine.tall, first.x + machine.at / 16, eave + (high + rise - eave) * t - 0.12, lip + (ridge - lip) * t, 0.9);
         body.add(new Mesh(metal.geometry(), surface({ vertexColors: true, side: FrontSide })));
       }
-      for (const { x, end } of house) {
-        shell.quad([[x, 0, front], [x + 1, 0, front], [x + 1, WALL, front], [x, WALL, front]], [[u(x), v(end)], [u(x + 1), v(end)], [u(x + 1), v(eaves)], [u(x), v(eaves)]]);
-        const a = spread(x), b = spread(x + 1), under = v(eaves + 0.02), over = v(crest);
-        shell.quad([[a, eave, lip], [b, eave, lip], [b, WALL + rise, ridge], [a, WALL + rise, ridge]], [[u(x), under], [u(x + 1), under], [u(x + 1), over], [u(x), over]]);
+      for (const [n, c] of house.entries()) {
+        const { x, end } = c, by = out(c), face = front + by, edge = lip + by, sill = brink(c);
+        shell.quad([[x, 0, face], [x + 1, 0, face], [x + 1, high, face], [x, high, face]], [[u(x), v(end)], [u(x + 1), v(end)], [u(x + 1), v(sill)], [u(x), v(sill)]]);
+        const a = spread(x), b = spread(x + 1), under = v(sill + 0.02), over = v(crest);
+        shell.quad([[a, eave, edge], [b, eave, edge], [b, high + rise, ridge], [a, high + rise, ridge]], [[u(x), under], [u(x + 1), under], [u(x + 1), over], [u(x), over]]);
         // Only as wide as the walls: past them its unlit underside would show as a black flap.
-        shell.quad([[x + 1, eave, back - 0.05], [x, eave, back - 0.05], [x, WALL + rise - 0.02, ridge], [x + 1, WALL + rise - 0.02, ridge]], [[u(x + 1), under], [u(x), under], [u(x), v(crest + 1)], [u(x + 1), v(crest + 1)]], 0.8);
+        shell.quad([[x + 1, eave, back - 0.05], [x, eave, back - 0.05], [x, high + rise - 0.02, ridge], [x + 1, high + rise - 0.02, ridge]], [[u(x + 1), v(sill - by + 0.02)], [u(x), v(sill - by + 0.02)], [u(x), v(crest + 1)], [u(x + 1), v(crest + 1)]], 0.8);
         // The edge of the roof, with a thin dark line of its own underneath.
-        shell.quad([[a, eave - 0.14, lip], [b, eave - 0.14, lip], [b, eave, lip], [a, eave, lip]], [[u(x), v(eaves - 0.02)], [u(x + 1), v(eaves - 0.02)], [u(x + 1), v(eaves - 0.1)], [u(x), v(eaves - 0.1)]], 0.7);
-        shell.quad([[a, eave - 0.14, lip], [a, eave - 0.14, front], [b, eave - 0.14, front], [b, eave - 0.14, lip]], [[u(x), v(eaves - 0.02)], [u(x), v(eaves - 0.02)], [u(x + 1), v(eaves - 0.02)], [u(x + 1), v(eaves - 0.02)]], 0.45);
+        const dark = v(sill - 0.02), light = v(sill - 0.1);
+        shell.quad([[a, eave - 0.14, edge], [b, eave - 0.14, edge], [b, eave, edge], [a, eave, edge]], [[u(x), dark], [u(x + 1), dark], [u(x + 1), light], [u(x), light]], 0.7);
+        shell.quad([[a, eave - 0.14, edge], [a, eave - 0.14, face], [b, eave - 0.14, face], [b, eave - 0.14, edge]], [[u(x), dark], [u(x), dark], [u(x + 1), dark], [u(x + 1), dark]], 0.45);
+        // A doorway that stands forward has walls and a roof of its own down both sides.
+        for (const [beside, at, over2, inner] of [[house[n - 1], x, a, x + 0.2], [house[n + 1], x + 1, b, x + 0.8]] as const) {
+          const near = front + out(beside);
+          if (!beside || near >= face) continue;
+          shell.quad([[at, 0, near], [at, 0, face], [at, high, face], [at, high, near]], [[u(inner), v(end)], [u(inner), v(end)], [u(inner), v(sill)], [u(inner), v(sill)]], 0.8);
+          shell.quad([[over2, eave - 0.14, lip + out(beside)], [over2, eave - 0.14, edge], [over2, high + rise, ridge], [over2, high + rise, ridge]], [[u(inner), light], [u(inner), light], [u(inner), light], [u(inner), light]], 0.75);
+        }
       }
       for (const [edge, own, turn] of [[first.x + 0.08, first, 1], [last.x + 0.92, last, -1]] as const) {
-        const plank = pen ? this.plank(pen, (own.x - left) * 16, (eaves - top) * 16, Math.max(8, Math.floor((own.end - eaves) * 16)), turn) : { from: turn > 0 ? 0.2 : 0.8, to: 0.5 }, inner = own.x + plank.from, outer = own.x + plank.to, peak = WALL + rise - 0.08;
-        const slope = (z: number) => (z > ridge ? WALL + (peak - WALL) * (front - z) / (front - ridge) : WALL + (peak - WALL) * (z - back) / (ridge - back));
-        for (let z = front; z > back + 0.01; z -= 1) {
-          const far = Math.max(back, z - 1), points: [number, number, number][] = [[edge, 0, far], [edge, 0, z], [edge, WALL, z], [edge, WALL, far]], edges: [number, number][] = [[u(inner), v(own.end)], [u(outer), v(own.end)], [u(outer), v(eaves)], [u(inner), v(eaves)]];
+        const brow = front + out(own), sill = brink(own), plank = pen ? this.plank(pen, (own.x - left) * 16, (sill - top) * 16, Math.max(8, Math.floor((own.end - sill) * 16)), turn) : { from: turn > 0 ? 0.2 : 0.8, to: 0.5 }, inner = own.x + plank.from, outer = own.x + plank.to, peak = high + rise - 0.08;
+        const slope = (z: number) => (z > ridge ? high + (peak - high) * (brow - z) / (brow - ridge) : high + (peak - high) * (z - back) / (ridge - back));
+        for (let z = brow; z > back + 0.01; z -= SIDING / 16) {
+          const far = Math.max(back, z - SIDING / 16), points: [number, number, number][] = [[edge, 0, far], [edge, 0, z], [edge, high, z], [edge, high, far]], edges: [number, number][] = [[u(inner), v(own.end)], [u(outer), v(own.end)], [u(outer), v(sill)], [u(inner), v(sill)]];
           shell.quad(turn > 0 ? points : [...points].reverse(), turn > 0 ? edges : [...edges].reverse(), 0.86);
         }
         // The boards go on up to the roof, cut along its slope.
-        const cuts = [front, ...Array.from({ length: Math.ceil(deep) }, (_, i) => front - i - 1).filter((z) => z > back + 0.01), ridge, back].sort((m, n) => n - m), base = own.end - 0.45, high = (z: number) => v(Math.max(eaves + 0.3, base - (slope(z) - WALL) * 0.7));
+        const cuts = [brow, ...Array.from({ length: Math.ceil(deep + brow - front) }, (_, i) => brow - i - 1).filter((z) => z > back + 0.01), ridge, back].sort((m, n) => n - m), base = own.end - 0.45, topmost = (z: number) => v(Math.max(sill + 0.3, base - (slope(z) - high) * 0.7));
         cuts.slice(1).forEach((far, i) => {
-          const z = cuts[i] ?? front, points: [number, number, number][] = [[edge, WALL - 0.02, far], [edge, WALL - 0.02, z], [edge, slope(z), z], [edge, slope(far), far]], edges: [number, number][] = [[u(inner), v(base)], [u(outer), v(base)], [u(outer), high(z)], [u(inner), high(far)]];
+          const z = cuts[i] ?? brow, points: [number, number, number][] = [[edge, high - 0.02, far], [edge, high - 0.02, z], [edge, slope(z), z], [edge, slope(far), far]], edges: [number, number][] = [[u(inner), v(base)], [u(outer), v(base)], [u(outer), topmost(z)], [u(inner), topmost(far)]];
           if (z - far > 0.01) shell.quad(turn > 0 ? points : [...points].reverse(), turn > 0 ? edges : [...edges].reverse(), 0.82);
         });
       }
       if (upper) {
-        const col = (px: number) => first.x + px / 16, row = (px: number) => v(start + px / 16), climb = (rows * 16 - upper.wall) / (rows * 16 - upper.shoulder), z = lip + (ridge - lip) * climb, foot = eave + (WALL + rise - eave) * climb, head = foot + 0.42, peak = head + 0.95, a = spread(col(upper.left)), b = spread(col(upper.right)), l = u(col(upper.left)), r = u(col(upper.right)), over = z + 0.2, top2 = z - (z - back) * 0.72, w0 = a + 0.1, w1 = b - 0.1;
+        const col = (px: number) => first.x + px / 16, row = (px: number) => v(start + px / 16), climb = (rows * 16 - upper.wall) / (rows * 16 - upper.shoulder), z = lip + (ridge - lip) * climb, foot = eave + (high + rise - eave) * climb, head = foot + 0.42, peak = head + 0.95, a = spread(col(upper.left)), b = spread(col(upper.right)), l = u(col(upper.left)), r = u(col(upper.right)), over = z + 0.2, top2 = z - (z - back) * 0.72, w0 = a + 0.1, w1 = b - 0.1;
         shell.quad([[w0, foot - 0.05, z], [w1, foot - 0.05, z], [w1, head + 0.08, z], [w0, head + 0.08, z]], [[l, row(upper.wall)], [r, row(upper.wall)], [r, row(upper.roof)], [l, row(upper.roof)]]);
         shell.quad([[a, head, over], [b, head, over], [b, peak, top2], [a, peak, top2]], [[l, row(upper.roof)], [r, row(upper.roof)], [r, row(1)], [l, row(1)]]);
         shell.quad([[b, head, back - 0.2], [a, head, back - 0.2], [a, peak, top2], [b, peak, top2]], [[r, row(upper.shoulder - 1)], [l, row(upper.shoulder - 1)], [l, row(1)], [r, row(1)]], 0.8);
         shell.quad([[a, head - 0.12, over], [b, head - 0.12, over], [b, head, over], [a, head, over]], [[l, row(upper.roof - 0.2)], [r, row(upper.roof - 0.2)], [r, row(upper.roof - 1)], [l, row(upper.roof - 1)]], 0.7);
         for (const [edge, own, turn] of [[w0, first, 1], [w1, last, -1]] as const) {
-          const inner = own.x + (turn > 0 ? 0.2 : 0.8), outer = own.x + 0.5, high = v(eaves + 0.6), low = v(own.end - 0.5), pale: [number, number] = [u((inner + outer) / 2), v(eaves + 0.95)];
+          const inner = own.x + (turn > 0 ? 0.2 : 0.8), outer = own.x + 0.5, tip = v(eaves + 0.6), low = v(own.end - 0.5), pale: [number, number] = [u((inner + outer) / 2), v(eaves + 0.95)];
           for (let far = z; far > back + 0.01; far -= 1) {
-            const next = Math.max(back, far - 1), points: [number, number, number][] = [[edge, eave, next], [edge, eave, far], [edge, head + 0.02, far], [edge, head + 0.02, next]], edges: [number, number][] = [[u(inner), low], [u(outer), low], [u(outer), high], [u(inner), high]];
+            const next = Math.max(back, far - 1), points: [number, number, number][] = [[edge, eave, next], [edge, eave, far], [edge, head + 0.02, far], [edge, head + 0.02, next]], edges: [number, number][] = [[u(inner), low], [u(outer), low], [u(outer), tip], [u(inner), tip]];
             shell.quad(turn > 0 ? points : points.reverse(), turn > 0 ? edges : edges.reverse(), 0.86);
           }
           shell.quad([[edge, head, z], [edge, peak - 0.07, top2], [edge, head, back], [edge, head, back]], [pale, pale, pale, pale], 0.8);
@@ -406,7 +425,7 @@ export class Land {
       const glass = surface({ side: DoubleSide, vertexColors: true, alphaTest: 0.01 });
       glass.transparent = true;
       this.made.push(glass);
-      this.bodies.push({ body, walls, glass, left: first.x, right: last.x + 1, back: start, front, seen: 1 });
+      this.bodies.push({ body, walls, glass, left: first.x, right: last.x + 1, back: start, front, reach: high * REACH, seen: 1 });
     }
     for (const look of [this.windows, ...this.bodies.map((h) => h.glass)]) { look.map = map; look.emissiveMap = glow; look.emissive = paint(255, 206, 128); }
     this.made.push(map, glow);
@@ -415,7 +434,7 @@ export class Land {
   /** A house between the hero and the camera turns to glass, and turns solid again behind them. From afar only a hint of it is left; close by it shows enough not to be walked into. */
   yield(x: number, z: number, dt: number): void {
     for (const h of this.bodies) {
-      const hiding = x > h.left - 1.3 && x < h.right + 1.3 && z < h.front - 0.6 && z > h.back - 4.4, to = hiding ? GHOST + (FAINT - GHOST) * smooth(0.6, 2, h.back - z) : 1;
+      const hiding = x > h.left - 1.3 && x < h.right + 1.3 && z < h.front - 0.6 && z > h.back - h.reach, to = hiding ? GHOST + (FAINT - GHOST) * smooth(0.6, 2, h.back - z) : 1;
       if (h.seen === to) continue;
       h.seen += (to - h.seen) * (1 - Math.exp(-dt * 7));
       if (Math.abs(h.seen - to) < 0.01) h.seen = to;
@@ -426,11 +445,11 @@ export class Land {
       for (const part of h.body.children) if (part !== h.walls) part.visible = h.seen > 0.7;
     }
   }
-  private readonly bodies: { body: Group; walls: Mesh; /** What it wears while someone stands behind it. */ glass: ReturnType<typeof surface>; left: number; right: number; back: number; front: number; seen: number }[] = [];
+  private readonly bodies: { body: Group; walls: Mesh; /** What it wears while someone stands behind it. */ glass: ReturnType<typeof surface>; left: number; right: number; back: number; front: number; /** How far behind it someone can still be hidden. */ reach: number; seen: number }[] = [];
 
   /** The blue glass in the walls, white on black. */
   private *panes(): Generator<undefined, HTMLCanvasElement, undefined> {
-    const { upright, houses, top, left } = this.plan, to = Object.assign(document.createElement('canvas'), { width: upright.width, height: upright.height }), g = to.getContext('2d', { willReadFrequently: true }), from = upright.getContext('2d');
+    const { upright, houses, top, left } = this.plan, to = Object.assign(document.createElement('canvas'), { width: upright.width, height: upright.height }), g = to.getContext('2d', { willReadFrequently: true }), from = this.sheet;
     if (!g || !from) return to;
     g.fillStyle = '#000';
     g.fillRect(0, 0, to.width, to.height);
@@ -445,7 +464,7 @@ export class Land {
 
   /** Signs, letterboxes and fences: the game's own pixels, given thickness. */
   private *stand(): Generator<undefined, void, undefined> {
-    const { props, upright, left, top } = this.plan, from = upright.getContext('2d');
+    const { props, left, top } = this.plan, from = this.sheet;
     let shell = new Shell();
     if (!from) return;
     const face: Face = (points, ink, shade) => {

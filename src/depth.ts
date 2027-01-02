@@ -12,7 +12,7 @@ import { Chooser } from './chooser';
 import { bringHome, handOver } from './newcomer';
 import { Starter } from './starter';
 import type { Art, Look, Slot } from './hero';
-import { Battle } from './battle';
+import { Battle, asksYesNo } from './battle';
 import { cure, shake } from './cures';
 import { openMirageIsland } from './mirage';
 import { deliver, owed } from './tickets';
@@ -64,7 +64,7 @@ const GENDER = 8, ART_MARK = 0x16, ART_MARKS = { game: 0xe1, black: 0xb1 } as co
 const SAVE_POINTER = 0x5d8c, SETTINGS_POINTER = 0x5d90, MAP_LAYOUT = 0x5dc0, MAP_TYPE = 0x3732f, MAP_BORDER = 7;
 const OUTDOORS = new Set([1, 2, 3, 6]); // town, city, route, ocean route
 const ROOM = 8, UNDERGROUND = 4, UNDERWATER = 5, MAP_HEADER = 0x37318, SETTLE_FRAMES = 12;
-const HERO_X = 112, HERO_Y = 72;
+const HERO_X = 112, HERO_Y = 72, LAST_LAND = 'last-land';
 const signed = (v = 0) => (v << 16) >> 16;
 // Black draws people 26 pixels tall; Emerald draws them 21.
 // The hero sits on top of a Pokemon while swimming, so at full size the pair would tower over everyone else.
@@ -566,6 +566,7 @@ export class DepthView {
     const was = this.solid, now = performance.now();
     this.stale = false;
     const made = this.compose();
+    if (this.titled) this.warm();
     this.greet(now, made);
     if (made || this.entrance.on) { this.composedAt = now; return true; }
     if (!this.hw || !this.on || !this.solid3d || this.opening || !this.black.ready) return false;
@@ -574,6 +575,20 @@ export class DepthView {
     return ctx !== null && this.frame(ctx);
   }
   private composedAt = -Infinity;
+
+  /** The opening gives time to build the place the player left. */
+  private warm(): void {
+    if (!this.hw || !this.diorama?.ready) return;
+    const { u8, u16, u32, hw } = this, [group = NaN, number = NaN] = (localStorage.getItem(LAST_LAND) ?? '').split('.').map(Number);
+    if (Number.isInteger(group) && Number.isInteger(number)) this.attempt((d) => { d.warm({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, group, number); return true; });
+  }
+  private lastLand = '';
+  private remember(): void {
+    const at = this.saved(), here = `${this.u8[at + 4]}.${this.u8[at + 5]}`;
+    if (here === this.lastLand) return;
+    this.lastLand = here;
+    localStorage.setItem(LAST_LAND, here);
+  }
   private readonly entrance = new Entrance();
   private met = false;
   /** How close a waiting legend is, from 0 to 1. */
@@ -688,7 +703,13 @@ export class DepthView {
     if (map && standing && this.modelled() && this.attempt((d) => { this.feel(d, true); return d.walk({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, map, this.setting(), actors, light, this.unlit(), brightness, now); })) {
       this.wipe(ctx);
       this.solid = true;
-      if (starting) { this.shut(ctx, now - this.startedAt); return true; }
+      if (starting) {
+        const field = this.savedMap();
+        if (field) this.attempt((d) => { d.brace({ u8, u16, u32, wram: hw.wram, rom: hw.rom, vram: hw.vram }, field, this.setting()); return true; });
+        this.shut(ctx, now - this.startedAt);
+        return true;
+      }
+      if (outdoors) this.remember();
       this.drawOverlay(ctx, colours, dispcnt);
       this.drawBreath(ctx, now);
       this.drawNotice(ctx, now);
@@ -838,7 +859,7 @@ export class DepthView {
       return { ask: 'target', cursor: PLACES.findIndex((n) => n === this.target), moves, drawn, balls, who: '', undo: false };
     }
     if (!own) {
-      const ask: Ask = lesson ?? (!drawn || !arrow ? 'tap' : arrow.left >= 180 && arrow.top < 112 ? 'yesno' : 'pad');
+      const ask: Ask = lesson ?? (!drawn || !arrow ? 'tap' : asksYesNo(arrow) ? 'yesno' : 'pad');
       return { ask, cursor: ask === 'yesno' && arrow && arrow.top >= 80 ? 1 : 0, moves: [], drawn, balls, who: '', undo: false };
     }
     // With two Pokemon out, the buttons say whose turn it is, and the second one can hand the choice back to the first.

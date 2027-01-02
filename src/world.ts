@@ -2,6 +2,7 @@
 import { type Place as Spot, drawFall } from './falls';
 import type { Water } from './surf';
 import { Arena, type Place, type Terrain } from './arena';
+import { FOUNTAIN_FIRST, isFountain } from './fountain';
 import { FINE, Meadow, isAshCliff, isHighlandTree, isLava, liesFlat } from './meadow';
 import { type Piece, beforeTree, fence, isHedge, shapeOf } from './rails';
 import type { Air, Light } from './sky';
@@ -21,7 +22,7 @@ const COLS = LEFT + RIGHT, ROWS = UP + DOWN, TW = COLS * 16, TH = ROWS * 16;
 const ISLAND_EDGES = 9, UNDEFINED = 0x3ff, MAP_HEADER = 0x37318, UNFADED_COLOURS = 0x37714, SETTLE_MS = 1500, BORDER = 7,
   // The last is a door the story keeps locked, as in Sootopolis.
   DOORS = new Set([0x60, 0x69, 0x8b]);
-const NEARBY = 26, LAYOUT_ID = 0x12, FLAT_TOP = 32;
+const NEARBY = 26, LAYOUT_ID = 0x12, FLAT_TOP = 32, HOLED = 0.2;
 /** Buildings with more than one storey, by map layout: left, right, top and bottom squares, then the row where the roof ends and the wall begins. */
 const TOWERS: Record<number, readonly (readonly [number, number, number, number, number])[]> = {
   2: [[24, 31, 32, 38, 36]], // Slateport: shipyard
@@ -84,6 +85,7 @@ export interface Blueprint {
   tuft: HTMLCanvasElement; flower: HTMLCanvasElement;
   /** A village up in the trees: its artwork alone, and the number of every square. */
   village: { sheet: HTMLCanvasElement; ids: Uint16Array; wood: number } | null;
+  fountains: { x: number; z: number; art: HTMLCanvasElement }[];
 }
 /** A room as a solid model needs it. Every sheet is the whole map at the game's own size. */
 export interface Interior {
@@ -167,6 +169,24 @@ function squareCorners(wall: CanvasRenderingContext2D, walls: Interior['walls'])
     wall.putImageData(art, x * 16, top * 16);
   }
 }
+/** Doorways and stairwells leave holes in a wall, which would repeat along the whole backdrop of a battle. Keeps the longest stretch without one. */
+function wholeWall(from: HTMLCanvasElement): HTMLCanvasElement {
+  const { width: w, height: h } = from, px = new Uint32Array(from.getContext('2d')?.getImageData(0, 0, w, h).data.buffer ?? new ArrayBuffer(w * h * 4)), empty = (x: number, y: number) => { const c = px[y * w + x] ?? 0; return !(c >>> 24) || !(c & 0xe0e0e0); };
+  // Where a dividing wall meets this one, the game paints only its plain white top.
+  const blank = Array.from({ length: w }, (_, x) => { let y = 1; while (y < h && px[y * w + x] === px[x]) y++; return y > h * 0.5; }), divided = blank.filter(Boolean).length < w * 0.4;
+  let best = { at: 0, wide: 0 };
+  for (let x = 0, at = 0; x < w; x++) {
+    let holes = 0;
+    for (let y = 0; y < h; y++) if (empty(x, y)) holes++;
+    if (holes > h * HOLED || (divided && blank[x])) at = x + 1;
+    else if (x + 1 - at > best.wide) best = { at, wide: x + 1 - at };
+  }
+  if (best.wide === w || best.wide < 24) return from;
+  const to = canvas(best.wide, h);
+  to.getContext('2d')?.drawImage(from, -best.at, 0);
+  return to;
+}
+
 /** True for a square of wall the game left black. */
 function unpainted(wall: CanvasRenderingContext2D, x: number, y: number): boolean {
   const d = wall.getImageData(x * 16, y * 16, 16, 16).data;
@@ -251,6 +271,8 @@ export class World {
     const { set, index } = this.tileset(id);
     return (this.m.u16[((this.m.u32[(set + 16) >> 2] ?? 0) - 0x08000000 + this.m.rom + index * 2) >> 1] ?? 0) & 0xff;
   }
+
+  private fountain(id: number): boolean { return isFountain(this.tileset(id).set - this.m.rom, id); }
 
   /** True when the square's upper half is drawn in front of people, such as a roof edge they can walk behind. */
   private overhead(id: number): boolean {
@@ -792,6 +814,8 @@ export class World {
       while (kind(x, end) === kind(x, y)) end++;
       props.push({ x, top: y, end, ...(kind(x, y) === HEDGE ? { hedge: true } : {}) });
     }
+    const fountains: Blueprint['fountains'] = [];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (id(x, y) === FOUNTAIN_FIRST && this.fountain(id(x, y))) fountains.push({ x, z: y, art: this.picture([0, 1, 2].map((r) => [0, 1, 2].map((c) => id(x + c, y + r)))) });
     yield;
     const relief = this.heights(map, plan, left, top, wide, tall, kind);
     yield;
@@ -823,7 +847,7 @@ export class World {
       to.getContext('2d')?.putImageData(image, 0, 0);
       return to;
     };
-    return { key: this.mapKey(memory, map), tuft: lifted(TALL_GRASS_ID), flower: lifted(FLOWER_ID), village, left, top, wide, tall, ground, upright, plants, houses, props, ledges, relief, swatches: { lawn: meadow.swatch('lawn'), path: meadow.swatch('path') }, tree: meadow.tree?.image ?? null };
+    return { key: this.mapKey(memory, map), tuft: lifted(TALL_GRASS_ID), flower: lifted(FLOWER_ID), village, left, top, wide, tall, ground, upright, fountains, plants, houses, props, ledges, relief, swatches: { lawn: meadow.swatch('lawn'), path: meadow.swatch('path') }, tree: meadow.tree?.image ?? null };
   }
 
   private hang(id: (x: number, y: number) => number, left: number, top: number, wide: number, tall: number): Blueprint['village'] {
@@ -1020,6 +1044,24 @@ export class World {
         for (const j of [x ? i - 1 : -1, x < wide - 1 ? i + 1 : -1, i - wide, i + wide]) if (j >= 0 && j < px.length && !seen[j] && !((px[j] ?? 0) >>> 24)) { seen[j] = 1; patch.push(j); }
       }
       if (!closed || patch.length > 700) continue;
+      filled = true;
+      for (const i of patch) { px[i] = under[i] ?? 0; under[i] = tile[(Math.floor(i / wide) & 15) * TW + ((i % wide) & 15)] ?? 0; }
+    }
+    // The near end of a low wall is open at its foot, so nothing closes it in. There the picture on the floor carries on from the piece to its right, which is how every such wall in the game is drawn.
+    const inFurniture = (i: number) => plan.kind[(Math.floor(i / wide) >> 4) * w + ((i % wide) >> 4)] === FURNITURE, done = new Uint8Array(px.length);
+    const open = [...plan.kind.keys()].filter((at) => plan.kind[at] === 0), isFloor = (patch: number[]) => open.some((at) => {
+      const from = Math.floor(at / w) * 16 * wide + (at % w) * 16;
+      let missed = 0;
+      for (const i of patch) if (under[i] !== under[from + (Math.floor(i / wide) & 15) * wide + ((i % wide) & 15)] && ++missed > patch.length * 0.3) return false;
+      return true;
+    });
+    for (let start = 0; start < px.length; start++) {
+      if (done[start] || (px[start] ?? 0) >>> 24 || !inFurniture(start)) continue;
+      const patch = [start], seams = [0, 0];
+      done[start] = 1;
+      for (const i of patch) for (const j of [i - 1, i + 1, i - wide, i + wide]) if (j >= 0 && j < px.length && !done[j] && !((px[j] ?? 0) >>> 24) && inFurniture(j)) { done[j] = 1; patch.push(j); }
+      for (const i of patch) { const beside = px[i + 1] ?? 0; if (beside >>> 24 && inFurniture(i + 1)) { seams[0] = (seams[0] ?? 0) + 1; if (beside === under[i]) seams[1] = (seams[1] ?? 0) + 1; } }
+      if (patch.length > 700 || (seams[1] ?? 0) < 20 || (seams[1] ?? 0) < (seams[0] ?? 0) * 0.7 || isFloor(patch)) continue;
       filled = true;
       for (const i of patch) { px[i] = under[i] ?? 0; under[i] = tile[(Math.floor(i / wide) & 15) * TW + ((i % wide) & 15)] ?? 0; }
     }
@@ -1257,7 +1299,7 @@ export class World {
     }
     if (!best) return null;
     const { x, y, wide, tall } = best;
-    return this.picture(Array.from({ length: tall }, (_, r) => Array.from({ length: wide }, (_, c) => this.cell(map, x + c, y + r) & 0x3ff)));
+    return wholeWall(this.picture(Array.from({ length: tall }, (_, r) => Array.from({ length: wide }, (_, c) => this.cell(map, x + c, y + r) & 0x3ff))));
   }
 
   private leafy(id: number): boolean {
@@ -1345,6 +1387,7 @@ export class World {
       if (sapling && this.standsClear(id)) { this.square(id, 0, flatPx, x, y, bare); continue; }
       if (soft && !kind && (sapling || this.meadow.isPlain(id, this.numbers))) continue;
       if (soft && !kind && this.meadow.isFlower(id)) { this.square(id, 0, upPx, x, y, bare); this.square(id, 1, upPx, x, y, bare); continue; }
+      if (!kind && this.unlit && this.fountain(id)) { this.square(this.beneath(map, plan, firstX + c, firstY + r), 0, flatPx, x, y, bare); continue; }
       if (!kind || fallen) { this.square(id, 0, flatPx, x, y, bare); this.square(id, 1, flatPx, x, y, bare); continue; }
       const out = kind === FURNITURE ? propPx : upPx;
       const cut = !soft ? undefined : kind === 1 ? this.meadow.mint : this.meadow.trim, raised = planted ? 0 : this.square(id, 1, out, x, y, cut), overhang = kind === OBJECT && !(v & 0xc00), whole = !overhang && (kind === ROOM_WALL || raised < 48 || (kind === BUILDING && (v & 0xc00) !== 0));

@@ -1,5 +1,5 @@
 /** The last step of every picture: glow, distance blur, mist, drifting cloud shade, and bringing bright light into the range a screen can show. */
-import { Color, DepthTexture, GLSL3, HalfFloatType, LinearFilter, Matrix4, Mesh, NoBlending, OrthographicCamera, PlaneGeometry, type PerspectiveCamera, RawShaderMaterial, Scene, type Texture, UnsignedIntType, Vector2, Vector3, Vector4, type WebGLRenderer, WebGLRenderTarget } from 'three';
+import { Color, DepthTexture, GLSL3, HalfFloatType, LinearFilter, Matrix4, Mesh, NoBlending, type Object3D, OrthographicCamera, PlaneGeometry, type PerspectiveCamera, RawShaderMaterial, Scene, type Texture, UnsignedIntType, Vector2, Vector3, Vector4, type WebGLRenderer, WebGLRenderTarget } from 'three';
 
 const VERTEX = 'precision highp float; in vec3 position; out vec2 at, seen; void main() { seen = at = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }';
 const HEAD = 'precision highp float; precision highp sampler2D; in vec2 at; out vec4 ink; uniform sampler2D from; uniform vec2 unit;\n';
@@ -81,6 +81,14 @@ export class Finisher {
     this.sheet.material = material as never;
     renderer.setRenderTarget(to);
     renderer.render(this.scene, this.camera);
+  }
+
+  /** Prepares everything in a group to be drawn in `scene`. It is asked for under the same target as the real picture, or the programs would not match. */
+  ready(renderer: WebGLRenderer, group: Object3D, camera: PerspectiveCamera, scene: Scene): void {
+    const was = renderer.getRenderTarget();
+    renderer.setRenderTarget(this.picture);
+    renderer.compile(group, camera, scene);
+    renderer.setRenderTarget(was);
   }
 
   render(renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera, f: Finish): void {

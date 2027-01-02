@@ -382,6 +382,9 @@ export class Diorama {
       yield* land.grow(this.nature);
       // Sending the pictures to the graphics chip now saves a pause when they are first seen.
       for (const t of land.pictures) { this.renderer.initTexture(t); yield; }
+      // The chip prepares its programs by itself in the meantime, so the first picture need not wait for them.
+      this.finish.ready(this.renderer, land.group, this.camera, this.outside);
+      yield;
       land.lighten();
       whole = true;
       return land;
@@ -409,7 +412,6 @@ export class Diorama {
 
   /** Builds the next area while the hero is still walking towards it. */
   private prepare(memory: Memory, map: MapView, place: Setting): void {
-    if (place !== 'field') return;
     // This one reads the game as it runs, so it is only right while the hero is still in that area.
     if (this.job?.live && this.job.key !== this.world.mapKey(memory, map)) this.drop();
     if (this.job) {
@@ -418,10 +420,32 @@ export class Diorama {
       return;
     }
     if (this.drawn % 20) return;
-    const next = this.ahead.nearest(memory, map);
-    if (next === null || this.lands.some((l) => l.plan.key.startsWith(`${memory.u32[next >> 2]}:`))) return;
+    const next = place === 'field' ? this.ahead.nearest(memory, map) : this.ahead.outside(memory, map);
+    if (next !== null) this.begin(memory, next);
+  }
+
+  private begin(memory: Memory, next: number): void {
+    if (this.lands.some((l) => l.plan.key.startsWith(`${memory.u32[next >> 2]}:`))) return;
     const plan = this.ahead.layout(memory, next);
     this.job = { key: this.second.mapKey(plan.memory, plan.map), work: this.raise(plan.memory, plan.map), spent: 0 };
+  }
+
+  /** Builds the area the player was last in while the opening plays, so CONTINUE has it ready. */
+  warm(memory: Memory, group: number, number: number): void {
+    // A build that reads the running game means nothing once the game is back at its title.
+    if (this.job?.live) this.drop();
+    if (this.job) { const land = this.advance(IDLE * 2); if (land) this.keep(land); return; }
+    if (this.warmed) return;
+    this.warmed = true;
+    const next = this.ahead.header(memory, group, number);
+    if (next !== null) this.begin(memory, next);
+  }
+  private warmed = false;
+
+  /** Gets the battlefield ready while the screen is still closing over the map. */
+  brace(memory: Memory, map: MapView, place: Setting): void {
+    const was = this.glade?.scene, scene = this.ground(memory, map, place);
+    if (scene && scene !== was) this.finish.ready(this.renderer, scene.group, this.lens, this.arena);
   }
 
   private keep(land: Land | Hall): void {

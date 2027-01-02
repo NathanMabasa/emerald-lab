@@ -2,6 +2,8 @@
 import type { MapView, Memory } from './world';
 
 const HEADER = 0x37318, HEADER_SIZE = 0x1c, GROUPS = 0x486578, ROM_SIZE = 0x1000000, WORK = 0x40000, GRID = 0x10000, EDGE = 7, UNDEFINED = 0x3ff, NEAR = 22;
+/** Towns, cities, routes and sea routes. */
+const OPEN_AIR = new Set([1, 2, 3, 6]), TYPE = 0x17, GROUP_COUNT = 34;
 const SOUTH = 1, NORTH = 2, WEST = 3, EAST = 4;
 interface Link { way: number; shift: number; header: number }
 export interface Next { memory: Memory; map: MapView; place: number }
@@ -45,6 +47,26 @@ export class Ahead {
       const other = this.size(memory, header), beside = way <= NORTH ? x - shift : y - shift, long = way <= NORTH ? other.wide : other.tall;
       const far = (way === NORTH ? y : way === SOUTH ? own.tall - y : way === WEST ? x : own.wide - x) + Math.max(0, -beside, beside - long);
       if (far < away) { away = far; best = header; }
+    }
+    return best;
+  }
+
+  /** Where the cartridge keeps an area, by the two numbers the game knows it by. */
+  header({ u8, u32, rom }: Memory, group: number, number: number): number | null {
+    const host = (p: number) => p - 0x08000000 + rom, real = (p: number) => p >= 0x08000000 && p < 0x09000000, list = group < GROUP_COUNT ? u32[(rom + GROUPS + group * 4) >> 2] ?? 0 : 0;
+    const at = real(list) ? u32[(host(list) >> 2) + number] ?? 0 : 0;
+    return real(at) && OPEN_AIR.has(u8[host(at) + TYPE] ?? 0) ? host(at) : null;
+  }
+
+  /** The outdoor area behind the nearest door of a room or cave, or null when no door leads out. */
+  outside(memory: Memory, { heroX: x, heroY: y }: MapView): number | null {
+    const { u8, u16, u32, wram, rom } = memory, events = u32[(wram + HEADER + 4) >> 2] ?? 0;
+    if (events < 0x08000000 || events >= 0x09000000) return null;
+    const from = events - 0x08000000 + rom, doors = (u32[(from + 8) >> 2] ?? 0) - 0x08000000 + rom;
+    let best: number | null = null, away = Infinity;
+    for (let n = 0; n < (u8[from + 1] ?? 0); n++) {
+      const door = doors + n * 8, far = Math.abs((u16[door >> 1] ?? 0) - x) + Math.abs((u16[(door >> 1) + 1] ?? 0) - y), to = far < away ? this.header(memory, u8[door + 7] ?? 255, u8[door + 6] ?? 255) : null;
+      if (to !== null) { best = to; away = far; }
     }
     return best;
   }

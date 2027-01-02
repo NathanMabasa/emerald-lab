@@ -8,7 +8,8 @@ export const W = 240, H = 160, SCALE = 4, WIDE = W * SCALE, TALL = H * SCALE;
 export const INK = '#f2f6fa', FAINT = '#9fb0c6', DARK_INK = '#172036', DARK_FAINT = '#5a6883', ON_LIGHT = 'rgba(23, 32, 54, 0.18)', PANEL = '#25304a', NIGHT = '#141b2b', ACCENT = '#4aa8ff';
 export const TYPE_NAMES = ['NORMAL', 'FIGHTING', 'FLYING', 'POISON', 'GROUND', 'ROCK', 'BUG', 'GHOST', 'STEEL', '???', 'FIRE', 'WATER', 'GRASS', 'ELECTRIC', 'PSYCHIC', 'ICE', 'DRAGON', 'DARK'];
 export const TYPE_COLOURS = ['#8d8f7c', '#b5432f', '#7a8fd6', '#94499b', '#b8904a', '#a08a4c', '#8a9a24', '#64549a', '#7f8ea3', '#5f8a80', '#dd6a2c', '#3f82dc', '#4c9f45', '#c99a16', '#d9527f', '#4aa9b8', '#5a55cf', '#5b4a42'];
-const COLUMNS = W / 8, ROWS = H / 8, TEXT = 0xfffaf6f2, TEXT_SHADOW = 0xff5c4636,  ARROW_TALL = 8, ARROW_WIDE = 8, GAP = 11, LEAN = 0.13;
+export const TEXT = 0xfffaf6f2, TEXT_SHADOW = 0xff5c4636;
+const COLUMNS = W / 8, ROWS = H / 8, ARROW_TALL = 8, ARROW_WIDE = 8, GAP = 11, LEAN = 0.13;
 const MAP_WINDOW_BANK = 15, FRAME_COLOURS = 10, INSIDE = 1, OTHER = 2, HOLE = 4, SPEECH_COLUMNS = 24, LINE = 16, MENU_LEFT = 19, MENU_TOP = 4;
 // The game's coloured words come in pairs: the letters, then their shadow.
 const WORD_COLOURS: Record<number, number> = { 2: TEXT, 4: 0xff7ab8ff, 6: 0xff9be08a, 8: 0xffffc48a };
