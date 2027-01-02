@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "node --test 'tests/*.test.ts'",
+    "check:buildings": "node scripts/buildings.mjs",
     "app": "npm run build && node scripts/app.mjs",
     "app:share": "npm run build && node scripts/app.mjs --without-games"
   },

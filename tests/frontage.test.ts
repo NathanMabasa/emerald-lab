@@ -35,7 +35,13 @@ test('a porch that begins halfway across a square is cut there, on its open side
 
 test('paving around a porch is cleared, and the same colour inside the porch is kept', () => {
   const P = 0xffaaaaaa, W = 0xff112233, px = Uint32Array.from([W, W, W, W, P, W, P, W, P, P, W, W]);
-  assert.ok(unpave(px, 4, new Set([P]), true, false));
+  assert.ok(unpave(px, 4, new Set([P])));
   assert.deepEqual([...px], [W, W, W, W, 0, W, P, W, 0, 0, W, W]);
-  assert.ok(!unpave(px, 4, new Set([0xff999999]), true, true));
+  assert.ok(!unpave(px, 4, new Set([0xff999999])));
+});
+
+test('a white wall on white paving keeps its colour, even where it runs off the side of the square', () => {
+  const P = 0xffffffff, O = 0xff112233, px = Uint32Array.from([P, P, P, P, O, P, P, P, P, O, O, O]);
+  unpave(px, 4, new Set([P]));
+  assert.deepEqual([...px], [P, P, P, P, O, P, P, P, 0, O, O, O]);
 });

@@ -21,6 +21,10 @@ if (share && values['with-saves']) throw new Error('A build to share cannot carr
 
 rmSync(game, { recursive: true, force: true });
 cpSync(join(project, 'dist'), game, { recursive: true });
+// The app is the game itself, so nothing in its page may offer to open one.
+const front = join(game, 'index.html'), page = readFileSync(front, 'utf8').replace(/<!-- only in a browser -->.*?<!-- end -->/s, '');
+if (/\broms?\b|\.gba|emulator/i.test(page)) throw new Error('The page still offers to open a game file, so the app was not built.');
+writeFileSync(front, page);
 const cartridge = readFileSync(rom), own = { 'emerald.gba': cartridge, 'black.pack': gunzipSync(readFileSync(art)) }, place = share ? phones : join(game, 'art');
 rmSync(phones, { recursive: true, force: true });
 mkdirSync(place, { recursive: true });

@@ -6,6 +6,8 @@ const HEADER = 0x37318, HEADER_SIZE = 0x1c, GROUPS = 0x486578, ROM_SIZE = 0x1000
 const OPEN_AIR = new Set([1, 2, 3, 6]), TYPE = 0x17, GROUP_COUNT = 34;
 const SOUTH = 1, NORTH = 2, WEST = 3, EAST = 4;
 interface Link { way: number; shift: number; header: number }
+/** A joined area: which one, where its corner lies, and the squares it owns. */
+export interface Join { place: number; x: number; z: number; right: number; bottom: number }
 export interface Next { memory: Memory; map: MapView; place: number }
 
 export class Ahead {
@@ -22,7 +24,7 @@ export class Ahead {
     }).filter((l) => l.way >= SOUTH && l.way <= EAST);
   }
 
-  private size({ u32, rom }: Memory, header: number): { at: number; place: number; wide: number; tall: number; blocks: number } {
+  size({ u32, rom }: Memory, header: number): { at: number; place: number; wide: number; tall: number; blocks: number } {
     const place = u32[header >> 2] ?? 0, at = place - 0x08000000 + rom;
     return { at, place, wide: u32[at >> 2] ?? 0, tall: u32[(at >> 2) + 1] ?? 0, blocks: (u32[(at >> 2) + 3] ?? 0) - 0x08000000 + rom };
   }
@@ -39,16 +41,23 @@ export class Ahead {
     return null;
   }
 
-  /** The joined area the hero is closest to walking into, or null when none is near. */
-  nearest(memory: Memory, { heroX: x, heroY: y }: MapView): number | null {
+  /** Every area joined to this one, in this one's squares counted from the first of its own. */
+  joins(memory: Memory): Join[] {
     const here = memory.wram + HEADER, own = this.size(memory, here);
-    let best: number | null = null, away = NEAR;
-    for (const { way, shift, header } of this.links(memory, here)) {
+    return this.links(memory, here).map(({ way, shift, header }) => {
+      const { place, wide, tall } = this.size(memory, header), x = way === WEST ? -wide : way === EAST ? own.wide : shift, z = way === NORTH ? -tall : way === SOUTH ? own.tall : shift;
+      return { place, x, z, right: x + wide, bottom: z + tall };
+    });
+  }
+
+  /** The joined areas the hero could soon walk into, the closest first. */
+  nearest(memory: Memory, { heroX: x, heroY: y }: MapView): number[] {
+    const here = memory.wram + HEADER, own = this.size(memory, here);
+    return this.links(memory, here).map(({ way, shift, header }) => {
       const other = this.size(memory, header), beside = way <= NORTH ? x - shift : y - shift, long = way <= NORTH ? other.wide : other.tall;
       const far = (way === NORTH ? y : way === SOUTH ? own.tall - y : way === WEST ? x : own.wide - x) + Math.max(0, -beside, beside - long);
-      if (far < away) { away = far; best = header; }
-    }
-    return best;
+      return { far, header };
+    }).filter(({ far }) => far < NEAR).sort((a, b) => a.far - b.far).map(({ header }) => header);
   }
 
   /** Where the cartridge keeps an area, by the two numbers the game knows it by. */

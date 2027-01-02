@@ -1,5 +1,6 @@
 /** Builds a solid model of one outdoor map: ground with real banks, houses with walls and roofs, trees, grass and signs. One square is one unit. */
-import { BufferAttribute, BufferGeometry, CanvasTexture, type Color, DoubleSide, FrontSide, Group, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, NearestFilter, Object3D, SRGBColorSpace, type Texture, Vector3 } from 'three';
+import { Box3, BufferAttribute, BufferGeometry, CanvasTexture, type Color, DoubleSide, FrontSide, Group, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, NearestFilter, Object3D, SRGBColorSpace, Sphere, type Texture, Vector3 } from 'three';
+import type { Join } from './ahead';
 import { type Face, hedge, rail } from './fences';
 import { FOUNTAIN_SIDE, fountain } from './fountain';
 import { frontage, porch, unpave } from './frontage';
@@ -7,11 +8,11 @@ import { Sheet } from './sheet';
 import type { Nature, Shape } from './nature';
 import { paint, release, scatter, smooth, surface } from './paint3d';
 import { Village } from './village';
-import { type Blueprint, CRAG, FLAT, WET } from './world';
+import { BORDER, type Blueprint, CRAG, FLAT, WET } from './world';
 
 const BUSY = 22, BANK = 0.7, RISE = 5, FINE = 3, CHUNK = 12, WALL = 2.45, STOREY = 1, REACH = 1.8, SIDING = 8, FAINT = 0.02, GHOST = 0.08,
   // The camera looks down at 41 degrees, so rock that climbs more gently than this never hides whoever is behind it.
-  CLIMB = 0.66, PEAK = 1.9, LUMP = 0.24, FOOT = 0.06;
+  CLIMB = 0.66, PEAK = 1.9, LUMP = 0.24, FOOT = 0.06, LEAST = 2, HANGS = 5;
 /** Pictures from the game always face the camera. */
 export const CARDS = new Set(['tuft', 'flower']);
 export interface Planting { shape: string; x: number; y: number; z: number; turn: number; wide: number; tall: number; tone: Color }
@@ -153,7 +154,31 @@ export class Land {
 
   private corners = new Float32Array(0);
 
-  constructor(readonly plan: Blueprint) { this.banks = plan.ledges; }
+  /** What stands on each joined area's squares, which is shown only until that area itself is there. The last one is the border no area owns. */
+  private readonly rims: Group[];
+
+  constructor(readonly plan: Blueprint, readonly joins: readonly Join[] = []) {
+    this.banks = plan.ledges;
+    this.rims = Array.from({ length: joins.length + 1 }, () => new Group());
+    this.group.add(...this.rims);
+  }
+
+  /** The joined area that owns a spot, or -1 when it is this area's own. */
+  private owner(x: number, z: number): number {
+    const c = Math.floor(x) - BORDER, r = Math.floor(z) - BORDER, { width, height } = this.plan;
+    if (c >= 0 && r >= 0 && c < width && r < height) return -1;
+    const n = this.joins.findIndex((j) => c >= j.x && c < j.right && r >= j.z && r < j.bottom);
+    return n < 0 ? this.joins.length : n;
+  }
+
+  private home(owner: number): Group { return this.rims[owner] ?? this.group; }
+
+  /** Makes room for the joined areas that are there themselves. Beside another area, only this one's own squares show. */
+  border(there: (join: Join) => boolean): void { this.rims.forEach((rim, n) => { const join = this.joins[n]; rim.visible = !join || !there(join); }); }
+  alone(): void { for (const rim of this.rims) rim.visible = false; }
+
+  /** The lamps on the squares that show. */
+  get shining(): Vector3[] { return this.lamps.filter((l) => this.rims[this.owner(l.x, l.z)]?.visible !== false); }
 
   /** Builds everything, a little at a time. */
   *grow(nature: Nature): Generator<undefined, Land, undefined> {
@@ -169,11 +194,20 @@ export class Land {
     yield* this.stand();
     this.sheet = null;
     yield;
-    for (const { x, z, art } of this.plan.fountains) { const { group, made } = fountain(art); group.position.set(x + FOUNTAIN_SIDE / 2, this.rise(x + FOUNTAIN_SIDE / 2, z + FOUNTAIN_SIDE), z + FOUNTAIN_SIDE / 2); this.group.add(group); this.made.push(...made); yield; }
-    if (this.plan.village) { this.village = new Village(this.plan, this.plan.village, (x, z) => this.heightAt(x, z)); this.group.add(this.village.group); this.made.push(...this.village.made); yield; }
-    yield* plant(this.group, this.scenery(), shapes, nature.leaf, colour.wood);
+    for (const { x, z, art } of this.plan.fountains) { const { group, made } = fountain(art); group.position.set(x + FOUNTAIN_SIDE / 2, this.rise(x + FOUNTAIN_SIDE / 2, z + FOUNTAIN_SIDE), z + FOUNTAIN_SIDE / 2); this.home(this.owner(x, z)).add(group); this.made.push(...made); yield; }
+    if (this.plan.village) { this.village = new Village(this.plan, this.plan.village, (x, z) => this.heightAt(x, z)); this.home(this.hung(this.plan.village.ids)).add(this.village.group); this.made.push(...this.village.made); yield; }
+    const beds = new Map<number, Planting[]>();
+    for (const p of this.scenery()) { const n = this.owner(p.x, p.z), bed = beds.get(n); if (bed) bed.push(p); else beds.set(n, [p]); }
+    for (const [n, bed] of beds) yield* plant(this.home(n), bed, shapes, nature.leaf, colour.wood);
     for (const [name, parts] of shapes) for (const [i, part] of parts.entries()) if (part.geometry !== nature.models.get(name)?.[i]?.geometry) this.made.push(part.geometry, ...(part.picture ? [part.picture] : []));
     return this;
+  }
+
+  /** The owner of the houses in the trees. */
+  private hung(ids: Uint16Array): number {
+    const { left, top, wide } = this.plan, owners = new Set<number>();
+    ids.forEach((id, i) => { if (id) owners.add(this.owner(left + (i % wide), top + Math.floor(i / wide))); });
+    return owners.has(-1) ? -1 : Math.min(...owners);
   }
 
   /** The height of every corner between squares. Paths and shores lie flat, and everything between them slopes from one to the next. */
@@ -264,13 +298,19 @@ export class Land {
   }
 
   private *lay(): Generator<undefined, void, undefined> {
-    const { left, top, wide, tall, ground } = this.plan, across = wide * FINE, down = tall * FINE, count = (across + 1) * (down + 1), position = new Float32Array(count * 3), uv = new Float32Array(count * 2), index = new Uint32Array(across * down * 6);
+    const { left, top, wide, tall, ground } = this.plan, across = wide * FINE, down = tall * FINE, count = (across + 1) * (down + 1), position = new Float32Array(count * 3), uv = new Float32Array(count * 2), blocks = new Map<string, { owner: number; index: number[] }>();
+    let block = { owner: -1, index: [] as number[] };
     for (let r = 0, i = 0; r <= down; r++) for (let c = 0; c <= across; c++, i++) {
       const x = left + c / FINE, z = top + r / FINE;
       position.set([x, this.heightAt(x, z), z], i * 3);
       uv.set([c / across, 1 - r / down], i * 2);
       if (c === across || r === down) continue;
-      index.set([i, i + across + 1, i + 1, i + 1, i + across + 1, i + across + 2], (r * across + c) * 6);
+      if (c % FINE === 0) {
+        const owner = this.owner(x, z), key = `${owner}:${Math.floor(x / CHUNK)}:${Math.floor(z / CHUNK)}`;
+        block = blocks.get(key) ?? { owner, index: [] };
+        blocks.set(key, block);
+      }
+      block.index.push(i, i + across + 1, i + 1, i + 1, i + across + 1, i + across + 2);
       if (c === across - 1 && r % 8 === 0) yield;
     }
     // Neighbours on a grid give each corner its slope directly, a few rows at a time.
@@ -282,15 +322,45 @@ export class Land {
       }
       if (r % 24 === 23) yield;
     }
-    const g = new BufferGeometry(), map = texture(ground, false);
-    g.setAttribute('position', new BufferAttribute(position, 3));
-    g.setAttribute('uv', new BufferAttribute(uv, 2));
-    g.setIndex(new BufferAttribute(index, 1));
-    g.setAttribute('normal', new BufferAttribute(normal, 3));
-    const mesh = new Mesh(g, surface({ map, lawn: true, pools: true }));
-    mesh.receiveShadow = true;
+    const map = texture(ground, false), look = surface({ map, lawn: true, pools: true }), places = new BufferAttribute(position, 3), marks = new BufferAttribute(uv, 2), slopes = new BufferAttribute(normal, 3), corner = new Vector3();
+    // The blocks share their corners, so cutting the ground up costs no memory and only what is in view is drawn.
+    for (const { owner, index } of blocks.values()) {
+      const g = new BufferGeometry(), box = new Box3();
+      g.setAttribute('position', places);
+      g.setAttribute('uv', marks);
+      g.setAttribute('normal', slopes);
+      g.setIndex(new BufferAttribute(Uint32Array.from(index), 1));
+      for (const i of index) box.expandByPoint(corner.fromBufferAttribute(places, i));
+      g.boundingSphere = box.getBoundingSphere(new Sphere());
+      const mesh = new Mesh(g, look);
+      mesh.receiveShadow = true;
+      this.home(owner).add(mesh);
+    }
+    this.hem(look);
     this.made.push(map);
-    this.group.add(mesh);
+  }
+
+  /** Two areas can disagree about how high their border lies. The ground hangs down at its edge, so no sky shows through the gap. The camera never sees the far side. */
+  private hem(look: ReturnType<typeof surface>): void {
+    const { left, top, wide, tall, width, height } = this.plan, position: number[] = [], uv: number[] = [], normal: number[] = [], index: number[] = [], right = BORDER + width, low = BORDER + height;
+    const side = (x0: number, z0: number, x1: number, z1: number) => {
+      const steps = Math.max(Math.abs(x1 - x0), Math.abs(z1 - z0)) * FINE, first = position.length / 3;
+      for (let i = 0; i <= steps; i++) {
+        const x = x0 + ((x1 - x0) * i) / steps, z = z0 + ((z1 - z0) * i) / steps, y = this.heightAt(x, z), at = first + i * 2;
+        position.push(x, y, z, x, y - HANGS, z);
+        normal.push(0, 1, 0, 0, 1, 0);
+        const inside = [(Math.min(x, right - 0.1) - left) / wide, 1 - (Math.min(z, low - 0.1) - top) / tall] as const;
+        uv.push(...inside, ...inside);
+        if (i < steps) index.push(at, at + 1, at + 2, at + 2, at + 1, at + 3);
+      }
+    };
+    side(BORDER, BORDER, BORDER, low);
+    side(BORDER, low, right, low);
+    side(right, low, right, BORDER);
+    const g = new BufferGeometry();
+    for (const [name, list, size] of [['position', position, 3], ['uv', uv, 2], ['normal', normal, 3]] as const) g.setAttribute(name, new BufferAttribute(Float32Array.from(list), size));
+    g.setIndex(index);
+    this.group.add(new Mesh(g, look));
   }
 
   /** Some houses have a smaller upper floor standing on a wide lower roof. Its edges are found in the artwork, in the game's pixels. */
@@ -360,7 +430,9 @@ export class Land {
     // In a paved town the same squares carry the paving around the porch, which would stand up with it.
     if (all.every((v) => v >>> 24)) {
       const size = 16 * FINE, below = plan.ground.getContext('2d')?.getImageData(column * FINE, (c.end - plan.top) * size, size, size);
-      if (below && unpave(all, 16, new Set(new Uint32Array(below.data.buffer)), left, right)) sheet.putImageData(foot, column, row);
+      // Stone walls share colours with the ground in front of them. Anything also found higher up belongs to the building.
+      const own = new Set(new Uint32Array(sheet.getImageData(column, row - 16, 16, 16).data.buffer)), paving = new Set([...new Uint32Array(below ? below.data.buffer : new ArrayBuffer(0))].filter((v) => !own.has(v)));
+      if (unpave(all, 16, paving)) sheet.putImageData(foot, column, row);
     }
     const px = all.subarray(8 * 16), { from, to } = porch(px, 16, left, right);
     // What is left beside the porch is the ledge along the foot of the wall. The rest of that ledge lies on the ground, so this joins it.
@@ -372,6 +444,27 @@ export class Land {
       floor.fillRect((column + dot) * FINE, (row + Math.floor(i / 16)) * FINE, FINE, FINE);
     });
     return [{ ...whole, to: c.x + from / 16, by: 0 }, { ...whole, x: c.x + from / 16, to: c.x + to / 16 }, { ...whole, x: c.x + to / 16, by: 0 }].filter((p) => p.to > p.x);
+  }
+
+  /** Where the artwork of a piece really ends. Some stop halfway down their last square, and would hang above the ground. */
+  private sole(x: number, to: number, end: number): number {
+    const { left, top } = this.plan, wide = Math.round((to - x) * 16), px = this.sheet?.getImageData(Math.round((x - left) * 16), (end - 1 - top) * 16, wide, 16).data;
+    if (!px) return end;
+    let last = 16;
+    while (last > 1 && Array.from({ length: wide }, (_, c) => px[((last - 1) * wide + c) * 4 + 3]).every((a) => !a)) last--;
+    return end - 1 + last / 16;
+  }
+
+  /** Every upright piece of a building's front: how far forward it stands, and the rows of artwork on it. `open` is how many rows under it are a way through. `npm run check:buildings` looks for faults in these. */
+  faces(house: Blueprint['houses'][number]): { c: Blueprint['houses'][number][number]; x: number; to: number; by: number; sill: number; end: number; open: number }[] {
+    const { front, out, brink } = frontage(house), stands = (c: typeof house[number]) => c.end >= front;
+    return house.flatMap((c, n) => this.part(c, out(c), out(house[n - 1]) < out(c), out(house[n + 1]) < out(c), front))
+      .map((p) => {
+        const n = house.indexOf(p.c), arch = !stands(p.c) && house.slice(0, n).some(stands) && house.slice(n + 1).some(stands);
+        const sill = p.by ? brink(p.c) : Math.min(brink(p.c), p.c.eaves), sole = p.by ? this.sole(p.x, p.to, p.c.end) : 0;
+        // A short wall keeps its last row, or what is left of it would be stretched.
+        return { ...p, sill, end: p.by ? sole - sill < LEAST ? p.c.end : sole : Math.min(p.c.end, front), open: arch ? front - p.c.end : 0 };
+      });
   }
 
   private *build(): Generator<undefined, void, undefined> {
@@ -390,10 +483,10 @@ export class Land {
         thicken(metal, machine.px, machine.wide, machine.tall, first.x + machine.at / 16, eave + (high + rise - eave) * t - 0.12, lip + (ridge - lip) * t, 0.9);
         body.add(new Mesh(metal.geometry(), surface({ vertexColors: true, side: FrontSide })));
       }
-      const parts = house.flatMap((c, n) => this.part(c, out(c), out(house[n - 1]) < out(c), out(house[n + 1]) < out(c), front));
-      for (const [n, { c, x, to, by }] of parts.entries()) {
-        const end = by ? c.end : Math.min(c.end, front), face = front + by, edge = lip + by, sill = by ? brink(c) : Math.min(brink(c), c.eaves);
-        shell.quad([[x, 0, face], [to, 0, face], [to, high, face], [x, high, face]], [[u(x), v(end)], [u(to), v(end)], [u(to), v(sill)], [u(x), v(sill)]]);
+      const parts = this.faces(house);
+      for (const [n, { x, to, by, sill, end, open }] of parts.entries()) {
+        const face = front + by, edge = lip + by, foot = high * open / (end + open - sill);
+        shell.quad([[x, foot, face], [to, foot, face], [to, high, face], [x, high, face]], [[u(x), v(end)], [u(to), v(end)], [u(to), v(sill)], [u(x), v(sill)]]);
         const a = spread(x), b = spread(to), under = v(sill + 0.02), over = v(crest);
         shell.quad([[a, eave, edge], [b, eave, edge], [b, high + rise, ridge], [a, high + rise, ridge]], [[u(x), under], [u(to), under], [u(to), over], [u(x), over]]);
         // Only as wide as the walls: past them its unlit underside would show as a black flap.
@@ -444,7 +537,7 @@ export class Land {
       const walls = new Mesh(shell.geometry(), this.windows);
       body.add(walls);
       for (const part of body.children) part.castShadow = part.receiveShadow = true;
-      this.group.add(body);
+      this.home(this.owner(middle, front - 0.5)).add(body);
       const glass = surface({ side: DoubleSide, vertexColors: true, alphaTest: 0.01 });
       glass.transparent = true;
       this.made.push(glass);
@@ -488,16 +581,19 @@ export class Land {
   /** Signs, letterboxes and fences: the game's own pixels, given thickness. */
   private *stand(): Generator<undefined, void, undefined> {
     const { props, left, top } = this.plan, from = this.sheet;
-    let shell = new Shell();
+    let shell = new Shell(), held = '';
     if (!from) return;
     const face: Face = (points, ink, shade) => {
       const tone = paint(ink & 255, (ink >> 8) & 255, (ink >> 16) & 255), { colour } = shell;
       shell.quad(points, []);
       for (let k = colour.length - 12; k < colour.length; k += 3) { colour[k] = tone.r * shade; colour[k + 1] = tone.g * shade; colour[k + 2] = tone.b * shade; }
     };
-    for (const [n, { x, top: row, end, hedge: green, rail: bars }] of props.entries()) {
+    const block = ({ x, end }: typeof props[number]) => `${this.owner(x, end - 1)}:${Math.floor(x / CHUNK)}:${Math.floor(end / CHUNK)}`;
+    for (const [n, prop] of [...props].sort((a, b) => block(a).localeCompare(block(b))).entries()) {
+      const { x, top: row, end, hedge: green, rail: bars } = prop, next = block(prop);
+      if (next !== held) { this.raise(shell, held); shell = new Shell(); held = next; }
       if (green || n % 6 === 5) yield;
-      if (shell.index.length > MOST_CORNERS) { this.raise(shell); shell = new Shell(); yield; }
+      if (shell.index.length > MOST_CORNERS) { this.raise(shell, held); shell = new Shell(); yield; }
       const floor = (z: number) => this.heightAt(x + 0.5, z);
       if (green) {
         const tall = (end - row) * 16, px = new Uint32Array(from.getImageData((x - left) * 16 - 1, (row - top) * 16, 18, tall).data.buffer);
@@ -513,14 +609,14 @@ export class Land {
       thicken(shell, px, 16, tall, x, this.heightAt(x + 0.5, end - 0.5), end - 0.35, 0.26);
     }
     yield;
-    this.raise(shell);
+    this.raise(shell, held);
   }
 
-  private raise(shell: Shell): void {
+  private raise(shell: Shell, block: string): void {
     if (!shell.index.length) return;
     const mesh = new Mesh(shell.geometry(), surface({ vertexColors: true, side: FrontSide, thins: true }));
     mesh.castShadow = mesh.receiveShadow = true;
-    this.group.add(mesh);
+    this.home(parseInt(block, 10)).add(mesh);
   }
 
   private scenery(): Planting[] {
@@ -541,6 +637,7 @@ export class Land {
   }
 
   dispose(): void {
+    this.group.removeFromParent();
     this.group.traverse((o) => { if (o instanceof InstancedMesh) { release(o.material); o.dispose(); } else if (o instanceof Mesh) { o.geometry.dispose(); release(o.material); } });
     for (const m of this.made) m.dispose();
   }

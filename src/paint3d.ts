@@ -1,11 +1,13 @@
 /** What every solid surface shares: leaves and grass that move in the wind, and scenery that thins out when it hides the hero. */
-import { Color, type Material, MeshLambertMaterial, type MeshLambertMaterialParameters, Vector4 } from 'three';
+import { Color, type Material, MeshLambertMaterial, type MeshLambertMaterialParameters, Vector2, Vector4 } from 'three';
 
 export const shared = {
   time: { value: 0 },
   wind: { value: 1 },
   /** How strongly sun and leaf shade break up open ground. */
   dapple: { value: 0 },
+  /** How far the area's corner lies from the first one's, so shade and clouds stay where they are when the hero crosses into the next. */
+  origin: { value: new Vector2(0, 0) },
   /** The hero in the picture: middle in pixels, reach in pixels, distance from the camera. */
   hero: { value: new Vector4(0, 0, 0, 0) },
   /** Where the hero's feet are, for grass to bend away from. */
@@ -30,7 +32,7 @@ export function surface(options: MeshLambertMaterialParameters & { sway?: keyof 
   const { sway = 'none', thins = false, leafy = false, lawn = false, pools = false, card = false, ripples = false, spray, ...rest } = options, material = new MeshLambertMaterial(rest);
   if (sway !== 'none' || thins || leafy || lawn || pools || card || ripples || spray) {
     material.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, { uTime: shared.time, uWind: shared.wind, uHero: shared.hero, uFeet: shared.feet, uDapple: shared.dapple });
+      Object.assign(shader.uniforms, { uTime: shared.time, uWind: shared.wind, uHero: shared.hero, uFeet: shared.feet, uDapple: shared.dapple, uOrigin: shared.origin });
       if (sway !== 'none') {
         shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime, uWind; uniform vec4 uFeet;').replace('#include <begin_vertex>', `#include <begin_vertex>
           #ifdef USE_INSTANCING
@@ -55,7 +57,7 @@ export function surface(options: MeshLambertMaterialParameters & { sway?: keyof 
       if (leafy) shader.fragmentShader = shader.fragmentShader.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;').replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\nnormal = normalize( vNormal );\n#endif');
       if (lawn) shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>\n${LAWN}`).replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = sunlit(diffuseColor.rgb);');
       if (pools) {
-        shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vSpot;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvSpot = position.xz;');
+        shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vSpot; uniform vec2 uOrigin;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvSpot = (modelMatrix * vec4(position, 1.0)).xz + uOrigin;');
         shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>\nuniform float uDapple; varying vec2 vSpot;\n${SPOTS}`).replace('#include <alphatest_fragment>', `{ vec2 where = floor(vSpot * 16.0) / 16.0; float pool = leafy(where * vec2(0.3, 0.42) + 5.3) * 0.62 + leafy(where * vec2(1.1, 1.5)) * 0.28 + leafy(where * 5.0) * 0.1; diffuseColor.rgb *= mix(1.0, mix(0.5, 1.0, smoothstep(0.4, 0.54, pool)), uDapple); }\n#include <alphatest_fragment>`);
       }
       if (thins) shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uHero;').replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${THIN}`);

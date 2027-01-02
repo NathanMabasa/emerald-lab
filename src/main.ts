@@ -28,7 +28,6 @@ const $ = <T extends HTMLElement>(id: string): T => {
   return el as T;
 };
 const canvas = $<HTMLCanvasElement>('screen');
-const picker = $<HTMLInputElement>('rom');
 const status = $('status');
 const pause = $<HTMLButtonElement>('pause');
 const slots = $('slots');
@@ -655,7 +654,7 @@ async function carryOn(): Promise<void> {
     // The app sees this too, and opens the game again from its own server.
     if (!crossOriginIsolated && location.protocol === 'emerald:') return;
     const r = await fetch('/art/emerald.gba');
-    if (!r.ok) throw new Error('This copy of the app has no game inside. Build it again with npm run app.');
+    if (!r.ok) throw new Error('Emerald could not open. Install the app again.');
     await open(new File([await r.arrayBuffer()], 'emerald.gba'));
     return;
   }
@@ -699,7 +698,7 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean, where: typeo
   const sharedSave = info.code === 'BPEE' && !info.label.endsWith('unmodified') ? `${savePath}/emerald-${away ? 'online' : 'modded'}.sav` : undefined;
   // Browsers pause drawing in a hidden tab, so the cover has to be up before the game's own picture can appear.
   $('stage').dataset.finding = String(camera.on);
-  if (!m.loadGame(`${gamePath}/${name}`, sharedSave)) throw new Error('The emulator could not start that game.');
+  if (!m.loadGame(`${gamePath}/${name}`, sharedSave)) throw new Error('The game could not start.');
   listen(m);
   // Both stories run the same cartridge, and one copy of it in memory is enough for a phone.
   if (m.FS.analyzePath(`${gamePath}/${other}`).exists) m.FS.unlink(`${gamePath}/${other}`);
@@ -728,17 +727,21 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean, where: typeo
   canvas.focus();
 }
 
-picker.addEventListener('change', () => {
-  const f = picker.files?.[0];
-  if (f) open(f).catch(report);
-  picker.value = '';
-});
-addEventListener('dragover', (e) => e.preventDefault());
-addEventListener('drop', (e) => {
-  e.preventDefault();
-  const f = e.dataTransfer?.files[0];
-  if (f) open(f).catch(report);
-});
+// The installed app is one game. Only a browser can open others.
+if (!app) {
+  const picker = $<HTMLInputElement>('rom');
+  say('Open a .gba or .zip from your computer. It never leaves this browser.');
+  picker.addEventListener('change', () => {
+    const f = picker.files?.[0];
+    if (f) open(f).catch(report);
+    picker.value = '';
+  });
+  addEventListener('drop', (e) => {
+    const f = e.dataTransfer?.files[0];
+    if (f) open(f).catch(report);
+  });
+}
+for (const kind of ['dragover', 'drop'] as const) addEventListener(kind, (e) => e.preventDefault());
 
 const onControl = (e: Event) => e.target instanceof HTMLElement && e.target.closest('select, button, input') !== null;
 addEventListener('keydown', (e) => {

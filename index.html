@@ -9,9 +9,11 @@
   </head>
   <body>
     <header>
+      <!-- only in a browser -->
       <h1>ROM Lab</h1>
-      <p id="status" role="status">Open a .gba or .zip from your computer. It never leaves this browser.</p>
       <label class="button primary">Open ROM<input id="rom" type="file" accept=".gba,.zip,.rom" /></label>
+      <!-- end -->
+      <p id="status" role="status"></p>
     </header>
     <div id="play">
     <section id="loading" aria-label="Loading" hidden>

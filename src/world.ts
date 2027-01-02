@@ -19,7 +19,13 @@ export interface Actor { image: ImageData; x: number; y: number; w: number; h: n
 // Buildings peek in from below before their doors do, so read far enough down to know where each one ends.
 const LEFT = 13, RIGHT = 14, UP = 15, DOWN = 14;
 const COLS = LEFT + RIGHT, ROWS = UP + DOWN, TW = COLS * 16, TH = ROWS * 16;
-const ISLAND_EDGES = 9, UNDEFINED = 0x3ff, MAP_HEADER = 0x37318, UNFADED_COLOURS = 0x37714, SETTLE_MS = 1500, BORDER = 7,
+/** How many squares of its neighbours the game keeps around every area. */
+export const BORDER = 7;
+/** How much further than that border every area is drawn. */
+export const MARGIN = 6;
+/** How many squares an area of this size takes once it is drawn. */
+export const drawnSquares = (wide: number, tall: number): number => (wide + (BORDER + MARGIN) * 2 + 1) * (tall + (BORDER + MARGIN) * 2);
+const ISLAND_EDGES = 9, UNDEFINED = 0x3ff, MAP_HEADER = 0x37318, UNFADED_COLOURS = 0x37714, SETTLE_MS = 1500,
   // The last is a door the story keeps locked, as in Sootopolis.
   DOORS = new Set([0x60, 0x69, 0x8b]);
 const NEARBY = 26, LAYOUT_ID = 0x12, FLAT_TOP = 32, HOLED = 0.2;
@@ -31,6 +37,8 @@ const TOWERS: Record<number, readonly (readonly [number, number, number, number,
   6: [[23, 31, 0, 6, 0]], // Lilycove: department store, whose roof is off the map
   7: [[60, 68, 8, 15, 11]], // Mossdeep: space centre
   9: [[13, 23, 0, 5, 0]], // Ever Grande: Pokemon League, whose roof is off the map
+  265: [[13, 25, 4, 17, 14]], // Battle Frontier: the Dome
+  345: [[8, 24, 0, 15, 0], [36, 42, 36, 40, 38]], // Battle Frontier: the Tower, whose roof is off the map, and the gate to the Palace
 };
 /** Buildings the doors do not find, by map layout: the squares of the building itself, then the last row of any cliff in front of it. */
 const DOORLESS: Record<number, readonly (readonly [number, number, number, number, number])[]> = {
@@ -40,6 +48,13 @@ const DOORLESS: Record<number, readonly (readonly [number, number, number, numbe
     [23, 23, 1, 2, 2], [28, 28, 0, 1, 1], [52, 52, 0, 1, 1], [55, 55, 1, 2, 2], [53, 53, 8, 9, 9], [54, 54, 15, 16, 16], [1, 1, 16, 17, 17], [54, 54, 33, 34, 34]],
   27: [[29, 33, 106, 110, 113]], // Route 111: Trainer Hill
   29: [[32, 35, 2, 5, 5]], // Route 113: the glass workshop, which has a gap in its wall
+  3: [[36, 39, 11, 15, 15], [40, 43, 14, 17, 17]], // Mauville: the two houses by the sea
+  // Beside a town, a route shows the edge of it, often without the doors
+  34: [[-6, -2, 2, 5, 5], [-7, -5, 11, 14, 14], [-4, -1, 11, 15, 15], [0, 3, 14, 17, 17]], // Route 118
+  33: [[65, 67, 1, 5, 5], [65, 67, 10, 13, 13]], // Route 117
+  238: [[28, 31, 44, 46, 46]], // Safari Zone: the rest house
+  265: [[16, 22, 6, 17, 17], [17, 21, 5, 5, 5], [19, 19, 4, 4, 4]], // Battle Frontier: the Dome
+  345: [[8, 24, 0, 14, 14], [9, 10, 15, 15, 15], [22, 23, 15, 15, 15], [36, 42, 36, 38, 38], [36, 37, 39, 40, 40], [41, 42, 39, 40, 40]], // Battle Frontier: the Tower, and the gate to the Palace with its open middle
 };
 /** Nobody can walk on a berry patch, but it is earth, not a thing that stands up. */
 const BERRY_SOIL = 0xa0;
@@ -47,7 +62,7 @@ const BERRY_SOIL = 0xa0;
 const DOOR_TOPS = 0x3df77c, DOOR_TOP = 0x281;
 const TALL_GRASS = new Set([0x02, 0x03, 0x24]), CURRENTS = [0x50, 0x51, 0x52, 0x53], WATER = new Set([0x10, 0x11, 0x12, 0x13, 0x14, 0x15, ...CURRENTS]);
 const FALLING = 0x13, FALLS_NEAR = 16, FOAM = 11;
-const WALL = 2, WALL_H = WALL * 16, TALLEST_BUILDING = 9;
+const APART = 2, WALL = 2, WALL_H = WALL * 16, TALLEST_BUILDING = 9;
 // The game draws people taller than doorways, and tilting the view flattens house fronts further. Outdoors, people shrink and fronts grow until they fit.
 // The tilted camera squashes the floor, so people at full height would hide whoever stands one step behind them.
 export const PEOPLE = 0.86;
@@ -70,6 +85,8 @@ const ROOM_LIGHT = { sx: 2, sy: 3, shadow: 0.24 };
 /** A map as a solid model needs it, measured in squares. The model reaches MARGIN squares past the map on every side. */
 export interface Blueprint {
   key: string; left: number; top: number; wide: number; tall: number;
+  /** The squares of the area itself, without the border it borrows from its neighbours. */
+  width: number; height: number;
   /** The soft ground, FINE times as sharp as the game's, and everything that stands up, at the game's own size. */
   ground: HTMLCanvasElement; upright: HTMLCanvasElement;
   plants: { kind: 'tree' | 'sapling' | 'tuft' | 'flower' | 'bush'; x: number; z: number }[];
@@ -154,7 +171,7 @@ const SEATS: Record<number, readonly number[]> = {
   0x83dfb6c: [0x22b, 0x22c, 0x234, 0x23c, 0x2dd, 0x2de, 0x2e1, 0x2e2, 0x344, 0x345, 0x3ae, 0x3af], 0x83dfb84: [0x226, 0x227], 0x83dfc44: [0x260, 0x261, 0x27c], 0x83dfc94: [0x228, 0x2bd, 0x2c5, 0x38e, 0x396],
   0x83dfcc4: [0x35d, 0x364, 0x36d], 0x83dfd0c: [0x2a3, 0x2a4, 0x2a5, 0x2a6], 0x83dfdb4: [0x22b, 0x233, 0x234, 0x235, 0x236, 0x237, 0x243], 0x83dfde4: [0x210, 0x211],
 };
-const TALL_GRASS_ID = 13, FLOWER_ID = 4, MARGIN = 6, LEDGES = new Map([[0x38, [1, 0]], [0x39, [-1, 0]], [0x3a, [0, -1]], [0x3b, [0, 1]]] as const);
+const TALL_GRASS_ID = 13, FLOWER_ID = 4, LEDGES = new Map([[0x38, [1, 0]], [0x39, [-1, 0]], [0x3a, [0, -1]], [0x3b, [0, 1]]] as const);
 /** Fills a corner painted black beyond a slant with the plain wall: whatever colour each row has most of. */
 function squareCorners(wall: CanvasRenderingContext2D, walls: Interior['walls']): void {
   for (const { x, top, end } of walls) {
@@ -529,6 +546,12 @@ export class World {
       }
       this.settleSteps(kind, new Set(group.filter((i) => !members.has(i))), w, idAt);
     }
+    // A single file of green squares is no building, whatever it is made of.
+    for (let i = 0; i < w * h; i++) {
+      let end = i;
+      if (kind[i - w] !== BUILDING) while (kind[end] === BUILDING && kind[end - 1] !== BUILDING && kind[end + 1] !== BUILDING && leafy(idAt(end))) end += w;
+      if (kind[end] !== BUILDING) for (let k = i; k < end; k += w) kind[k] = 1;
+    }
     for (const [left, right, top, bottom, cliff] of DOORLESS[this.m.u16[(this.m.wram + MAP_HEADER + LAYOUT_ID) >> 1] ?? 0] ?? []) {
       for (let y = top; y <= cliff; y++) kind.fill(y <= bottom ? BUILDING : 0, (y + BORDER) * w + left + BORDER, (y + BORDER) * w + right + BORDER + 1);
     }
@@ -554,10 +577,20 @@ export class World {
     }
     yield;
     // Roof edges people can walk behind are walkable squares, so add them back onto the building below them.
-    const scrap = new Uint32Array(TW * 16);
+    const scrap = new Uint32Array(TW * 16), roofs = new Map<number, boolean>();
+    // Leaves hang over the squares behind them too, and would grow on the roof.
+    const roofed = (id: number) => {
+      let known = roofs.get(id);
+      if (known !== undefined) return known;
+      scrap.fill(0);
+      const drawn = this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0, own = scrap.filter((c) => c >>> 24), green = own.filter((c) => ((c >> 8) & 255) > (c & 255) * 1.1 && ((c >> 8) & 255) > ((c >> 16) & 255) * 1.1).length;
+      known = drawn && green < own.length * 0.6;
+      roofs.set(id, known);
+      return known;
+    };
     for (let i = w * (h - 1) - 1; i >= 0; i--) {
       const id = this.cell(map, i % w, Math.floor(i / w)) & 0x3ff;
-      if (!solid[i] && kind[i + w] === BUILDING && this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0) kind[i] = BUILDING;
+      if (!solid[i] && kind[i + w] === BUILDING && roofed(id)) kind[i] = BUILDING;
       // Lamp heads and tall signs overhang the square behind them.
       if (!solid[i] && !this.treetop(id) && kind[i] === 0 && kind[i + w] === OBJECT && solid[i + w] && !this.meadow.isFlower(id) && this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0) kind[i] = OBJECT;
     }
@@ -828,10 +861,17 @@ export class World {
       const squares = [start];
       seen[start] = 1;
       for (const i of squares) for (const j of [i % w ? i - 1 : -1, i % w < w - 1 ? i + 1 : -1, i - w, i + w]) if (plan.kind[j] === BUILDING && !seen[j]) { seen[j] = 1; squares.push(j); }
-      houses.push([...new Set(squares.map((i) => i % w))].sort((a, b) => a - b).map((x) => {
+      const columns = [...new Set(squares.map((i) => i % w))].sort((a, b) => a - b).map((x) => {
         const rows = squares.filter((i) => i % w === x).map((i) => Math.floor(i / w)), end = Math.max(...rows) + 1, front = plan.front[(end - 1) * w + x] || end;
         return { x, top: Math.min(...rows), end, front, eaves: plan.eaves[(end - 1) * w + x] || front - WALL };
-      }));
+      });
+      // Two houses can touch. Where the roof and the foot both step the same way, another house begins.
+      let from = 0;
+      columns.forEach((c, n) => {
+        const before = columns[n - 1], top = before ? c.top - before.top : 0, foot = before ? c.end - before.end : 0;
+        if (Math.min(Math.abs(top), Math.abs(foot)) >= APART && top * foot > 0) { houses.push(columns.slice(from, n)); from = n; }
+      });
+      houses.push(columns.slice(from));
     }
     yield;
     const village = plan.village ? this.hang(id, left, top, wide, tall) : null;
@@ -850,7 +890,7 @@ export class World {
       to.getContext('2d')?.putImageData(image, 0, 0);
       return to;
     };
-    return { key: this.mapKey(memory, map), tuft: lifted(TALL_GRASS_ID), flower: lifted(FLOWER_ID), village, left, top, wide, tall, ground, upright, fountains, plants, houses, props, ledges, relief, swatches: { lawn: meadow.swatch('lawn'), path: meadow.swatch('path') }, tree: meadow.tree?.image ?? null };
+    return { key: this.mapKey(memory, map), tuft: lifted(TALL_GRASS_ID), flower: lifted(FLOWER_ID), village, left, top, wide, tall, width: map.width - BORDER * 2 - 1, height: map.height - BORDER * 2, ground, upright, fountains, plants, houses, props, ledges, relief, swatches: { lawn: meadow.swatch('lawn'), path: meadow.swatch('path') }, tree: meadow.tree?.image ?? null };
   }
 
   private hang(id: (x: number, y: number) => number, left: number, top: number, wide: number, tall: number): Blueprint['village'] {

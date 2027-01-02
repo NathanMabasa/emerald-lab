@@ -1,6 +1,6 @@
 /** Emerald's world as solid models with real light, drawn by the graphics chip behind the game's own words and menus. */
 import { Pace } from './pace';
-import { Color, DataTexture, DirectionalLight, DoubleSide, HemisphereLight, Mesh, type MeshLambertMaterial, NearestFilter, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, RGBAFormat, SRGBColorSpace, Scene, Vector3, WebGLRenderer, type BufferAttribute } from 'three';
+import { Color, DataTexture, DirectionalLight, DoubleSide, HemisphereLight, Mesh, type MeshLambertMaterial, NearestFilter, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, RGBAFormat, SRGBColorSpace, Scene, Vector2, Vector3, WebGLRenderer, type BufferAttribute } from 'three';
 import { Ahead } from './ahead';
 import { Den } from './den';
 import { Finisher } from './finish';
@@ -13,9 +13,10 @@ import { type Nature, loadNature } from './nature';
 import { PITCH, paint, shared, surface } from './paint3d';
 import { type Air, lightning } from './sky';
 import { Steps } from './steps';
-import { type Actor, type MapView, type Memory, PEOPLE, World } from './world';
+import { aim, inView } from './shade';
+import { BORDER, type Actor, type MapView, type Memory, PEOPLE, World, drawnSquares } from './world';
 
-const BORDER = 7, VIEW = 30, AWAY = 18.5, PICTURE = 64;
+const VIEW = 30, AWAY = 18.5, PICTURE = 64;
 // Rooms are seen from further off through a longer lens, so tables and beds keep their shape instead of narrowing away from us.
 const ROOM_VIEW = 16, STEP_BACK = Math.tan((VIEW * Math.PI) / 360) / Math.tan((ROOM_VIEW * Math.PI) / 360);
 /** Areas stay built until they cover this many squares together. A square takes about 12 KB, and a phone stops an app that takes too much. */
@@ -25,7 +26,9 @@ const IDLE = 3, HURRY = 14, UNSEEN = 100, MOST_UNSEEN = 1000, APPEAR = 220;
 // Looking down shortens people, so they are drawn a little taller to look right.
 const UPRIGHT = 1.2, STEADY = 3, UNDERFOOT = 24, NUDGE = 0.25;
 /** Best first. The picture steps down by itself when a phone cannot keep up. */
-const QUALITY = [{ sharp: 2, smooth: true, shadow: 2048 }, { sharp: 1.5, smooth: true, shadow: 2048 }, { sharp: 1.25, smooth: false, shadow: 1536 }, { sharp: 1, smooth: false, shadow: 1024 }, { sharp: 0.75, smooth: false, shadow: 1024 }] as const;
+const QUALITY = [{ sharp: 2, smooth: true, shadow: 1536 }, { sharp: 1.5, smooth: true, shadow: 1536 }, { sharp: 1.25, smooth: false, shadow: 1152 }, { sharp: 1, smooth: false, shadow: 768 }, { sharp: 0.75, smooth: false, shadow: 768 }] as const;
+/** A battlefield is seen from close by and its shadows cover more of it, so they are drawn sharper. */
+const WIDER = 4 / 3, ARENA = [-17, 17].flatMap((x) => [-17, 17].map((z) => new Vector3(x, 0, z)));
 /** The share of grass around the hero that makes a battlefield green, and how far the camera moves in on a legend. */
 const LUSH = 0.2, LEAN_IN = 0.3;
 const mix = (a: Color, b: Color, t: number) => a.clone().lerp(b, t);
@@ -81,6 +84,7 @@ export class Diorama {
   private step = 0;
   private hidden = 0;
   private drawn = 0;
+  private drew: Scene | null = null;
   private coming = '';
   private seen = 0;
   /** Set when something could not be drawn, so the normal view takes over for good. */
@@ -103,6 +107,7 @@ export class Diorama {
     this.drop();
     this.land?.group.removeFromParent();
     this.land = null;
+    this.beside = [];
     for (const l of this.lands.splice(0)) l.dispose();
     this.glade?.scene.group.removeFromParent();
     this.glade?.scene.dispose();
@@ -119,7 +124,12 @@ export class Diorama {
   setQuality(step: number): void { this.pace.begin(step); this.apply(); }
 
   /** Holds the drawing to what the phone's heat and battery allow. */
-  ease(fps: number, step: number, calm: boolean): void { this.pace.ease(fps, step, calm); this.apply(); }
+  ease(fps: number, step: number, calm: boolean): void { this.spares = calm || fps > 30; this.pace.ease(fps, step, calm); this.apply(); }
+
+  /** True when shadows may miss every other picture, because pictures come fast or nothing moves. */
+  private spares = false;
+  /** Set when the hero's surroundings changed, so the old shadows lie in the wrong place. */
+  private stale = true;
 
   private apply(): void {
     const { step } = this.pace, own = QUALITY[step];
@@ -127,9 +137,10 @@ export class Diorama {
     this.dressed = step;
     this.report.quality = step;
     this.size = '';
-    for (const { sun } of this.lights) {
+    for (const [n, { sun }] of this.lights.entries()) {
+      const size = n ? own.shadow * WIDER : own.shadow;
       sun.castShadow = true;
-      sun.shadow.mapSize.set(own.shadow, own.shadow);
+      sun.shadow.mapSize.set(size, size);
       sun.shadow.map?.dispose();
       sun.shadow.map = null;
       sun.shadow.bias = -0.0006;
@@ -155,6 +166,7 @@ export class Diorama {
     if (!found) { this.blank(); this.dark = now; this.last = 0; this.shown = null; return false; }
     const { land } = found, fresh = this.shown !== land, cut = fresh && (!this.shown || this.shown instanceof Land !== land instanceof Land);
     this.shown = land;
+    this.stale ||= fresh;
     // Until a joined area is ready the hero walks on across the old one, which already shows its edge.
     if (found.x || found.z) map = { ...map, heroX: map.heroX + found.x, heroY: map.heroY + found.z };
     fade *= Math.min(1, (now - this.dark) / APPEAR);
@@ -170,13 +182,14 @@ export class Diorama {
     if (this.camera.fov !== view) { this.camera.fov = view; this.camera.updateProjectionMatrix(); }
     this.camera.updateMatrixWorld();
     const open = place === 'field', sunny = open ? air.calm * (1 - air.lamp) : 0, gold = open ? this.dusk(air) * air.calm : 0;
-    this.shine(0, air, target, 14);
+    this.shine(0, air, target, inView(this.camera, target));
     this.deepen(0, air);
     this.strike(0, air);
     shared.dapple.value = sunny;
     this.place(land, map, actors, fade);
-    if (land instanceof Land) { land.lit = air.lamp; land.yield(x, z, fresh ? Infinity : this.step); }
-    const lamps = [...land.lamps].sort((a, b) => a.distanceToSquared(target) - b.distanceToSquared(target));
+    if (fresh || this.drawn % 20 === 0) this.surround(land);
+    if (land instanceof Land) for (const l of [land, ...this.beside]) { const { x: ox, z: oz } = l.group.position; l.lit = air.lamp; l.yield(x - ox, z - oz, fresh ? Infinity : this.step); }
+    const lamps = (land instanceof Land ? [land, ...this.beside].flatMap((l) => l.shining.map((at) => at.clone().add(l.group.position))) : [...land.lamps]).sort((a, b) => a.distanceToSquared(target) - b.distanceToSquared(target));
     this.lamps.forEach((lamp, i) => { const at = lamps[i]; lamp.intensity = at ? air.lamp * 7 : 0; if (at) lamp.position.copy(at); });
     this.lantern.position.set(x, high + 1.5, z + 0.7);
     this.gloom(place, dark, air);
@@ -203,7 +216,7 @@ export class Diorama {
     this.lens.zoom = 2 - view.zoom;
     this.lens.updateProjectionMatrix();
     this.lens.updateMatrixWorld();
-    const middle = new Vector3(0, 0, -9), sun = this.shine(1, air, middle, 17), mist = scene instanceof Den ? place === 'room' ? scene.tone.clone().multiplyScalar(0.5) : INSIDE[place] as Color : this.mist(air), dusk = this.dusk(air);
+    const middle = new Vector3(0, 0, -9), sun = this.shine(1, air, middle, ARENA), mist = scene instanceof Den ? place === 'room' ? scene.tone.clone().multiplyScalar(0.5) : INSIDE[place] as Color : this.mist(air), dusk = this.dusk(air);
     this.deepen(1, air);
     this.strike(1, air);
     this.arena.background = scene instanceof Den ? mist : null;
@@ -295,9 +308,11 @@ export class Diorama {
   private draw(scene: Scene, camera: PerspectiveCamera, finish: Parameters<Finisher['render']>[3]): void {
     const { info, shadowMap } = this.renderer;
     info.reset();
-    // Shadows cost as much as the picture itself. On a slower phone they are redrawn every other time, which nobody sees.
-    shadowMap.autoUpdate = this.report.quality < 2;
-    shadowMap.needsUpdate = this.drawn++ % 2 === 0 || this.lights.some(({ sun }) => sun.parent === scene && !sun.shadow.map);
+    // Shadows cost as much as the picture itself, and nobody sees when they miss every other one.
+    shadowMap.autoUpdate = !this.spares && this.report.quality < 2;
+    shadowMap.needsUpdate = this.drawn++ % 2 === 0 || this.stale || this.drew !== scene || this.lights.some(({ sun }) => sun.parent === scene && !sun.shadow.map);
+    this.stale = false;
+    this.drew = scene;
     this.finish.render(this.renderer, scene, camera, finish);
     this.report.calls = info.render.calls;
     this.report.triangles = info.render.triangles;
@@ -334,18 +349,14 @@ export class Diorama {
   }
 
   /** Sets the sun or moon. Shadows fall away from the camera, so house fronts and faces stay in the light. */
-  private shine(which: 0 | 1, air: Air, target: Vector3, reach: number): Vector3 {
-    const own = this.lights[which] as { sun: DirectionalLight; sky: HemisphereLight }, { sun, sky } = own, dusk = this.dusk(air), slant = Math.min(1, Math.abs(air.sx) / 9), way = new Vector3((-air.sx / 9) * 1.5 || -0.5, 1.45 - slant * 0.55, 0.62).normalize(), step = (reach * 2) / sun.shadow.mapSize.x;
+  private shine(which: 0 | 1, air: Air, target: Vector3, seen: readonly Vector3[]): Vector3 {
+    const own = this.lights[which] as { sun: DirectionalLight; sky: HemisphereLight }, { sun, sky } = own, dusk = this.dusk(air), slant = Math.min(1, Math.abs(air.sx) / 9), way = new Vector3((-air.sx / 9) * 1.5 || -0.5, 1.45 - slant * 0.55, 0.62).normalize();
     sun.color.copy(mix(mix(paint(255, 246, 226), paint(255, 172, 104), dusk), paint(126, 158, 255), air.lamp));
     sun.intensity = (3.3 * (1 - air.lamp) + 0.85 * air.lamp) * (0.5 + 0.5 * air.calm);
     sky.color.copy(mix(mix(paint(186, 214, 255), paint(200, 170, 214), dusk), paint(74, 92, 170), air.lamp));
     sky.groundColor.copy(mix(paint(150, 158, 112), paint(34, 40, 78), air.lamp));
     sky.intensity = 1.55 * (1 - air.lamp) + 0.95 * air.lamp;
-    // Moving in whole shadow pixels keeps the edges from crawling while the hero walks.
-    sun.target.position.set(Math.round(target.x / step) * step, 0, Math.round(target.z / step) * step);
-    sun.position.copy(sun.target.position).addScaledVector(way, 30);
-    const { camera } = sun.shadow;
-    if (camera.right !== reach) { camera.left = camera.bottom = -reach; camera.right = camera.top = reach; camera.near = 4; camera.far = 60; camera.updateProjectionMatrix(); }
+    aim(sun, way, target, seen);
     return way;
   }
 
@@ -365,7 +376,7 @@ export class Diorama {
         if (this.job?.key !== key) { this.drop(); this.job = { key, work: this.raise(memory, map), spent: 0, live: true }; this.worked = performance.now(); }
         // Nobody can see the old area through a door, so the new one may take big bites behind the dark. It still lets go in between, or a slow phone would stand still until it is done. Where pictures come seldom the bites are longer, so the building always gets half the time.
         const land = this.advance(was ? Math.min(16, HURRY * this.pace.room) : Math.max(UNSEEN, Math.min(MOST_UNSEEN, performance.now() - this.worked)));
-        if (land?.plan.key === key) return here(this.enter(land));
+        if (land?.plan.key === key) return here(this.enter(land, was));
         if (land) { land.dispose(); this.seen = 0; }
       }
     }
@@ -376,7 +387,8 @@ export class Diorama {
   private drop(): void { const { job } = this; this.job = null; job?.work.return(undefined as never); }
 
   private *raise(memory: Memory, map: MapView): Generator<undefined, Land, undefined> {
-    const land = new Land(yield* this.second.draft(memory, map));
+    // The game may be somewhere else by the time the drawing is done.
+    const joins = this.ahead.joins(memory), land = new Land(yield* this.second.draft(memory, map), joins);
     let whole = false;
     try {
       yield* land.grow(this.nature);
@@ -420,8 +432,16 @@ export class Diorama {
       return;
     }
     if (this.drawn % 20) return;
-    const next = place === 'field' ? this.ahead.nearest(memory, map) : this.ahead.outside(memory, map);
-    if (next !== null) this.begin(memory, next);
+    if (place !== 'field') { const next = this.ahead.outside(memory, map); if (next !== null) this.begin(memory, next); return; }
+    const near = this.ahead.nearest(memory, map), built = (next: number) => this.lands.find((l) => l.plan.key.startsWith(`${memory.u32[next >> 2]}:`)), squares = (l: Land | Hall | undefined | null) => (l ? l.plan.wide * l.plan.tall : 0);
+    let room = ROOMY - squares(this.land);
+    for (const [n, next] of near.entries()) {
+      const { wide, tall } = this.ahead.size(memory, next), size = squares(built(next)) || drawnSquares(wide, tall);
+      // Building one that does not fit beside the closer ones would throw those away, and then they would be built again.
+      if (n && size > room) return;
+      room -= size;
+      if (!built(next)) { this.begin(memory, next); return; }
+    }
   }
 
   private begin(memory: Memory, next: number): void {
@@ -451,10 +471,38 @@ export class Diorama {
   private keep(land: Land | Hall): void {
     this.lands.push(land);
     const squares = () => this.lands.reduce((n, l) => n + l.plan.wide * l.plan.tall, 0);
-    while (this.lands.length > 2 && squares() > ROOMY) this.lands.splice(this.lands.findIndex((l) => l !== this.land), 1)[0]?.dispose();
+    while (this.lands.length > 2 && squares() > ROOMY) {
+      const spare = (l: Land | Hall) => l !== this.land && l !== land, far = this.lands.findIndex((l) => spare(l) && !this.beside.includes(l as Land)), at = far < 0 ? this.lands.findIndex(spare) : far;
+      if (at < 0) break;
+      const [gone] = this.lands.splice(at, 1);
+      this.beside = this.beside.filter((l) => l !== gone);
+      gone?.dispose();
+    }
+    if (this.land) this.surround(this.land);
   }
 
-  private enter(land: Land | Hall): Land | Hall {
+  /** The joined areas that are drawn around the hero's own. */
+  private beside: Land[] = [];
+  /** Puts every joined area that is ready in its place, so the country goes on past the edge and no house is cut in half. */
+  private surround(land: Land | Hall): void {
+    const was = this.beside;
+    this.beside = [];
+    if (land instanceof Land) land.border((join) => {
+      const other = this.lands.filter((l): l is Land => l instanceof Land && l !== land && l.plan.key.startsWith(`${join.place}:`)).at(-1);
+      if (!other || this.beside.includes(other)) return false;
+      other.group.position.set(join.x, 0, join.z);
+      other.alone();
+      this.outside.add(other.group);
+      this.beside.push(other);
+      return true;
+    });
+    land.group.position.set(0, 0, 0);
+    for (const l of was) if (l !== land && !this.beside.includes(l)) l.group.removeFromParent();
+  }
+
+  private enter(land: Land | Hall, shift: { x: number; z: number } | null = null): Land | Hall {
+    const { x, z } = land.group.position;
+    if (this.beside.includes(land as Land)) shared.origin.value.add(new Vector2(x, z)); else if (shift) shared.origin.value.add(new Vector2(shift.x, shift.z)); else if (this.land?.plan.key.split(':')[0] !== land.plan.key.split(':')[0]) shared.origin.value.set(0, 0);
     this.land?.group.removeFromParent();
     this.outside.add(land.group);
     this.land = land;

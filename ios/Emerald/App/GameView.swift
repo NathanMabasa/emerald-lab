@@ -222,30 +222,6 @@ final class Host: NSObject, WKNavigationDelegate, UIDocumentPickerDelegate {
         """
         configuration.userContentController.addUserScript(
             WKUserScript(source: presentation, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        // The web game sets data-playing only after the emulator accepts the cartridge.
-        let loaded = String(localized: "Game loaded", comment: "Brief confirmation when the emulator starts playing.")
-        let message = (try? JSONEncoder().encode(loaded)).map { String(decoding: $0, as: UTF8.self) }
-        if let message {
-            let script = """
-            (() => {
-                const showLoaded = () => {
-                    if (document.body.dataset.playing !== 'true') return;
-                    observer.disconnect();
-                    const status = document.createElement('div');
-                    status.setAttribute('role', 'status');
-                    status.textContent = \(message);
-                    status.style.cssText = 'position:fixed;top:calc(env(safe-area-inset-top) + 12px);left:50%;transform:translateX(-50%);z-index:2147483647;pointer-events:none;background:#103b2f;color:white;padding:8px 16px;border-radius:16px;font:-apple-system-body;text-align:center';
-                    document.body.append(status);
-                    setTimeout(() => status.remove(), 2200);
-                };
-                const observer = new MutationObserver(showLoaded);
-                observer.observe(document.body, {attributeFilter: ['data-playing']});
-                showLoaded();
-            })();
-            """
-            configuration.userContentController.addUserScript(
-                WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        }
         return configuration
     }
 
