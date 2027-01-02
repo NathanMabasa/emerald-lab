@@ -11,6 +11,7 @@ import { moodAt } from './moments';
 import { PauseMenu } from './menu';
 import { buzz } from './buzz';
 import { careful, when } from './settings';
+import { Sound } from './sound';
 import { Steady } from './steady';
 import { type Look, loadLook, saveLook, supportsHero } from './hero';
 import { Loading } from './loading';
@@ -977,8 +978,12 @@ if (app) { page.app = page.touch = app; $('status').textContent = ''; document.t
 if (app === 'mac') page.controller = 'true';
 if (matchMedia('(pointer: coarse)').matches) page.touch = 'true';
 addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') { page.touch = 'true'; delete page.controller; } }, { capture: true });
+const sound = new Sound(() => gba?.SDL2?.audioContext, () => document.hidden);
+// A call or Siri takes the speaker without hiding the page, so the next touch looks too.
+addEventListener('pointerup', () => { if (sound.silent) void sound.wake(); }, { capture: true });
+addEventListener('focus', () => void sound.wake());
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) return;
+  if (!document.hidden) { void sound.wake(); return; }
   touch.clear();
   // Closing the game must bring the player back to this very spot, not one from ten seconds ago.
   if (keeping && gba) void holdPlace(gba);
