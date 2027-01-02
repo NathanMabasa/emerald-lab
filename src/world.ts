@@ -561,6 +561,9 @@ export class World {
       // Lamp heads and tall signs overhang the square behind them.
       if (!solid[i] && !this.treetop(id) && kind[i] === 0 && kind[i + w] === OBJECT && solid[i + w] && !this.meadow.isFlower(id) && this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0) kind[i] = OBJECT;
     }
+    // A doorway two squares tall is open all the way down, which would leave a hole in the front of its building.
+    const walled = (i: number) => (kind[i] === 0 || kind[i] === OBJECT) && i % w > 0 && i % w < w - 1 && kind[i - 1] === BUILDING && kind[i + 1] === BUILDING;
+    for (let i = w; i < w * (h - 1); i++) if (kind[i - w] === BUILDING && walled(i) && walled(i + w) && kind[i + 2 * w] !== BUILDING) kind[i] = kind[i + w] = BUILDING;
     // Water lies flat, unless a roof behind is drawn over it. The tip of a rock lies flat with the rock.
     const sunken = (i: number) => WATER.has(this.behaviour(idAt(i))) && (idAt(i) < SHARED_SQUARES || !this.overhead(idAt(i))), tip = (i: number) => !solid[i] && isStone(idAt(i + w));
     for (let i = 0; i < w * h; i++) if (kind[i] === OBJECT && (liesFlat(this.tileset(idAt(i)).set - this.m.rom, idAt(i)) || sunken(i) || tip(i) || isStone(idAt(i)))) kind[i] = 0;
@@ -1498,15 +1501,17 @@ export class World {
   private beneath(map: MapView, plan: Plan, x: number, y: number): number {
     const at = y * map.width + x, inside = x >= 0 && y >= 0 && x < map.width && y < map.height, known = inside ? plan.beneath[at] ?? 0 : 0;
     if (known) return known;
-    const votes = new Map<number, number>(), wet = (i: number, j: number) => WATER.has(this.behaviour(this.cell(map, i, j) & 0x3ff)), shore = (i: number, j: number) => wet(i - 1, j) || wet(i + 1, j) || wet(i, j - 1) || wet(i, j + 1);
+    const votes = new Map<number, number>(), feet = new Map<number, number>(), wet = (i: number, j: number) => WATER.has(this.behaviour(this.cell(map, i, j) & 0x3ff)), shore = (i: number, j: number) => wet(i - 1, j) || wet(i + 1, j) || wet(i, j - 1) || wet(i, j + 1);
     for (let reach = 1; reach <= 3 && !votes.size; reach++) for (let j = y - reach; j <= y + reach; j++) for (let i = x - reach; i <= x + reach; i++) {
       if (i < 0 || j < 0 || i >= map.width || j >= map.height || plan.kind[j * map.width + i]) continue;
       const v = this.cell(map, i, j), id = v & 0x3ff, b = this.behaviour(id);
       if (v & 0xc00 || WATER.has(b) || this.treetop(id) || shore(i, j)) continue;
       const own = this.meadow.isTuft(id) || this.meadow.isFlower(id) ? plan.lawn : id;
-      votes.set(own, (votes.get(own) ?? 0) + 1);
+      // The first square in front of a house often shows the ledge along its wall, which belongs nowhere else.
+      const to = j && plan.kind[(j - 1) * map.width + i] === BUILDING ? feet : votes;
+      to.set(own, (to.get(own) ?? 0) + 1);
     }
-    const found = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? plan.lawn;
+    const found = [...(votes.size ? votes : feet)].sort((a, b) => b[1] - a[1])[0]?.[0] ?? plan.lawn;
     if (inside) plan.beneath[at] = found;
     return found;
   }

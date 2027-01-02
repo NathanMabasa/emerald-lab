@@ -19,3 +19,27 @@ export function frontage(house: readonly Column[]): Frontage {
     brink: (c) => (c.end - eaves - out(c) < 1 ? c.eaves : eaves + out(c)),
   };
 }
+
+/** Slivers this thin are only the outline of what stands beside them. */
+const SLIVER = 3;
+
+/** The dots across a square that reach down in front of the wall. `px` holds the artwork below the foot of the wall, and only an open side can be cut. */
+export function porch(px: Uint32Array, wide: number, left: boolean, right: boolean): { from: number; to: number } {
+  const reaches = Array.from({ length: wide }, (_, x) => { for (let i = x; i < px.length; i += wide) if ((px[i] ?? 0) >>> 24) return true; return false; });
+  const first = reaches.indexOf(true), last = reaches.lastIndexOf(true) + 1, from = left && first >= SLIVER ? first : 0, to = right && last && wide - last >= SLIVER ? last : wide;
+  return first < 0 ? { from: 0, to: wide } : { from, to };
+}
+
+/** Clears the ground painted around the foot of a building, working in from the bottom and the open sides so nothing on the building itself is touched. */
+export function unpave(px: Uint32Array, wide: number, ground: ReadonlySet<number>, left: boolean, right: boolean): boolean {
+  const queue: number[] = [], tall = px.length / wide, take = (i: number) => { const v = px[i] ?? 0; if (v && ground.has(v)) { px[i] = 0; queue.push(i); } };
+  for (let x = 0; x < wide; x++) take((tall - 1) * wide + x);
+  for (let y = 0; y < tall; y++) { if (left) take(y * wide); if (right) take(y * wide + wide - 1); }
+  for (const i of queue) {
+    if (i % wide) take(i - 1);
+    if (i % wide < wide - 1) take(i + 1);
+    take(i - wide);
+    take(i + wide);
+  }
+  return queue.length > 0;
+}

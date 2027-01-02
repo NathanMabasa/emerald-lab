@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { type Column, frontage } from '../src/frontage.ts';
+import { type Column, frontage, porch, unpave } from '../src/frontage.ts';
 
 /** Columns as the game's maps have them: front, end and eaves, repeated. */
 const house = (...runs: [number, number, number, number][]): Column[] => runs.flatMap(([n, front, end, eaves]) => Array.from({ length: n }, () => ({ front, end, eaves })));
@@ -22,4 +22,20 @@ test('two wings a row apart are not another storey', () => {
 
 test('every row of wall past the second is a storey', () => {
   assert.equal(frontage(house([4, 48, 48, 42])).storeys, 4);
+});
+
+test('a porch that begins halfway across a square is cut there, on its open side only', () => {
+  const row = (from: number, to: number) => Uint32Array.from({ length: 32 }, (_, i) => (i >= 16 && i % 16 >= from && i % 16 < to ? 0xff000000 : 0));
+  assert.deepEqual(porch(row(8, 16), 16, true, false), { from: 8, to: 16 });
+  assert.deepEqual(porch(row(0, 7), 16, false, true), { from: 0, to: 7 });
+  assert.deepEqual(porch(row(8, 16), 16, false, false), { from: 0, to: 16 });
+  assert.deepEqual(porch(row(1, 16), 16, true, false), { from: 0, to: 16 });
+  assert.deepEqual(porch(new Uint32Array(32), 16, true, true), { from: 0, to: 16 });
+});
+
+test('paving around a porch is cleared, and the same colour inside the porch is kept', () => {
+  const P = 0xffaaaaaa, W = 0xff112233, px = Uint32Array.from([W, W, W, W, P, W, P, W, P, P, W, W]);
+  assert.ok(unpave(px, 4, new Set([P]), true, false));
+  assert.deepEqual([...px], [W, W, W, W, 0, W, P, W, 0, 0, W, W]);
+  assert.ok(!unpave(px, 4, new Set([0xff999999]), true, true));
 });

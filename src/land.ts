@@ -2,7 +2,7 @@
 import { BufferAttribute, BufferGeometry, CanvasTexture, type Color, DoubleSide, FrontSide, Group, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, NearestFilter, Object3D, SRGBColorSpace, type Texture, Vector3 } from 'three';
 import { type Face, hedge, rail } from './fences';
 import { FOUNTAIN_SIDE, fountain } from './fountain';
-import { frontage } from './frontage';
+import { frontage, porch, unpave } from './frontage';
 import { Sheet } from './sheet';
 import type { Nature, Shape } from './nature';
 import { paint, release, scatter, smooth, surface } from './paint3d';
@@ -352,6 +352,28 @@ export class Land {
     return { px: cut, wide: across, tall: high, at: first, down: down + high };
   }
 
+  /** A porch can begin partway across a square. Only what the artwork carries down in front of the wall comes forward, and the rest of the square stays in the wall. */
+  private part(c: Blueprint['houses'][number][number], by: number, left: boolean, right: boolean, front: number): { c: typeof c; x: number; to: number; by: number }[] {
+    const whole = { c, x: c.x, to: c.x + 1, by }, { plan, sheet } = this;
+    if (!by || !sheet || !(left || right)) return [whole];
+    const column = (c.x - plan.left) * 16, row = (front - plan.top) * 16, foot = sheet.getImageData(column, row, 16, by * 16), all = new Uint32Array(foot.data.buffer);
+    // In a paved town the same squares carry the paving around the porch, which would stand up with it.
+    if (all.every((v) => v >>> 24)) {
+      const size = 16 * FINE, below = plan.ground.getContext('2d')?.getImageData(column * FINE, (c.end - plan.top) * size, size, size);
+      if (below && unpave(all, 16, new Set(new Uint32Array(below.data.buffer)), left, right)) sheet.putImageData(foot, column, row);
+    }
+    const px = all.subarray(8 * 16), { from, to } = porch(px, 16, left, right);
+    // What is left beside the porch is the ledge along the foot of the wall. The rest of that ledge lies on the ground, so this joins it.
+    const floor = plan.ground.getContext('2d');
+    if (floor) all.forEach((v, i) => {
+      const dot = i % 16;
+      if (!(v >>> 24) || (dot >= from && dot < to)) return;
+      floor.fillStyle = `rgb(${v & 255} ${(v >>> 8) & 255} ${(v >>> 16) & 255})`;
+      floor.fillRect((column + dot) * FINE, (row + Math.floor(i / 16)) * FINE, FINE, FINE);
+    });
+    return [{ ...whole, to: c.x + from / 16, by: 0 }, { ...whole, x: c.x + from / 16, to: c.x + to / 16 }, { ...whole, x: c.x + to / 16, by: 0 }].filter((p) => p.to > p.x);
+  }
+
   private *build(): Generator<undefined, void, undefined> {
     const { left, top, wide, tall, upright, houses } = this.plan, map = texture(upright, true), glow = texture(yield* this.panes(), true), u = (x: number) => (x - left) / wide, v = (row: number) => 1 - (row - top) / tall;
     for (const house of houses) {
@@ -368,23 +390,24 @@ export class Land {
         thicken(metal, machine.px, machine.wide, machine.tall, first.x + machine.at / 16, eave + (high + rise - eave) * t - 0.12, lip + (ridge - lip) * t, 0.9);
         body.add(new Mesh(metal.geometry(), surface({ vertexColors: true, side: FrontSide })));
       }
-      for (const [n, c] of house.entries()) {
-        const { x, end } = c, by = out(c), face = front + by, edge = lip + by, sill = brink(c);
-        shell.quad([[x, 0, face], [x + 1, 0, face], [x + 1, high, face], [x, high, face]], [[u(x), v(end)], [u(x + 1), v(end)], [u(x + 1), v(sill)], [u(x), v(sill)]]);
-        const a = spread(x), b = spread(x + 1), under = v(sill + 0.02), over = v(crest);
-        shell.quad([[a, eave, edge], [b, eave, edge], [b, high + rise, ridge], [a, high + rise, ridge]], [[u(x), under], [u(x + 1), under], [u(x + 1), over], [u(x), over]]);
+      const parts = house.flatMap((c, n) => this.part(c, out(c), out(house[n - 1]) < out(c), out(house[n + 1]) < out(c), front));
+      for (const [n, { c, x, to, by }] of parts.entries()) {
+        const end = by ? c.end : Math.min(c.end, front), face = front + by, edge = lip + by, sill = by ? brink(c) : Math.min(brink(c), c.eaves);
+        shell.quad([[x, 0, face], [to, 0, face], [to, high, face], [x, high, face]], [[u(x), v(end)], [u(to), v(end)], [u(to), v(sill)], [u(x), v(sill)]]);
+        const a = spread(x), b = spread(to), under = v(sill + 0.02), over = v(crest);
+        shell.quad([[a, eave, edge], [b, eave, edge], [b, high + rise, ridge], [a, high + rise, ridge]], [[u(x), under], [u(to), under], [u(to), over], [u(x), over]]);
         // Only as wide as the walls: past them its unlit underside would show as a black flap.
-        shell.quad([[x + 1, eave, back - 0.05], [x, eave, back - 0.05], [x, high + rise - 0.02, ridge], [x + 1, high + rise - 0.02, ridge]], [[u(x + 1), v(sill - by + 0.02)], [u(x), v(sill - by + 0.02)], [u(x), v(crest + 1)], [u(x + 1), v(crest + 1)]], 0.8);
+        shell.quad([[to, eave, back - 0.05], [x, eave, back - 0.05], [x, high + rise - 0.02, ridge], [to, high + rise - 0.02, ridge]], [[u(to), v(sill - by + 0.02)], [u(x), v(sill - by + 0.02)], [u(x), v(crest + 1)], [u(to), v(crest + 1)]], 0.8);
         // The edge of the roof, with a thin dark line of its own underneath.
         const dark = v(sill - 0.02), light = v(sill - 0.1);
-        shell.quad([[a, eave - 0.14, edge], [b, eave - 0.14, edge], [b, eave, edge], [a, eave, edge]], [[u(x), dark], [u(x + 1), dark], [u(x + 1), light], [u(x), light]], 0.7);
-        shell.quad([[a, eave - 0.14, edge], [a, eave - 0.14, face], [b, eave - 0.14, face], [b, eave - 0.14, edge]], [[u(x), dark], [u(x), dark], [u(x + 1), dark], [u(x + 1), dark]], 0.45);
+        shell.quad([[a, eave - 0.14, edge], [b, eave - 0.14, edge], [b, eave, edge], [a, eave, edge]], [[u(x), dark], [u(to), dark], [u(to), light], [u(x), light]], 0.7);
+        shell.quad([[a, eave - 0.14, edge], [a, eave - 0.14, face], [b, eave - 0.14, face], [b, eave - 0.14, edge]], [[u(x), dark], [u(x), dark], [u(to), dark], [u(to), dark]], 0.45);
         // A doorway that stands forward has walls and a roof of its own down both sides.
-        for (const [beside, at, over2, inner] of [[house[n - 1], x, a, x + 0.2], [house[n + 1], x + 1, b, x + 0.8]] as const) {
-          const near = front + out(beside);
+        for (const [beside, at, over2, inner] of [[parts[n - 1], x, a, x + Math.min(0.2, (to - x) / 2)], [parts[n + 1], to, b, to - Math.min(0.2, (to - x) / 2)]] as const) {
+          const near = front + (beside?.by ?? 0);
           if (!beside || near >= face) continue;
           shell.quad([[at, 0, near], [at, 0, face], [at, high, face], [at, high, near]], [[u(inner), v(end)], [u(inner), v(end)], [u(inner), v(sill)], [u(inner), v(sill)]], 0.8);
-          shell.quad([[over2, eave - 0.14, lip + out(beside)], [over2, eave - 0.14, edge], [over2, high + rise, ridge], [over2, high + rise, ridge]], [[u(inner), light], [u(inner), light], [u(inner), light], [u(inner), light]], 0.75);
+          shell.quad([[over2, eave - 0.14, lip + (beside?.by ?? 0)], [over2, eave - 0.14, edge], [over2, high + rise, ridge], [over2, high + rise, ridge]], [[u(inner), light], [u(inner), light], [u(inner), light], [u(inner), light]], 0.75);
         }
       }
       for (const [edge, own, turn] of [[first.x + 0.08, first, 1], [last.x + 0.92, last, -1]] as const) {
