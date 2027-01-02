@@ -60,7 +60,7 @@ export class Shop {
     this.shelves(g, m, pack, ware, count, chosen, decorations);
     const across = W / 8, solid = new Uint8Array(across * (H / 8)).fill(1);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const c = pixel(0, x, y); if (c >> 4 !== FRONT || !(c & 15)) solid[(y >> 3) * across + (x >> 3)] = 0; }
-    this.windows.draw(g, (bg, x, y) => (solid[(y >> 3) * across + (x >> 3)] && (y >= SAID_FROM ? talking : x >= ASKED_FROM) ? pixel(bg, x, y) : 0), 0, FRONT, true);
+    this.windows.draw(g, (bg, x, y) => (solid[(y >> 3) * across + (x >> 3)] && (y >= SAID_FROM ? talking : x >= ASKED_FROM) ? pixel(bg, x, y) : 0), 0, FRONT, 'number');
     pen.dim(g, fade);
     g.restore();
     return true;

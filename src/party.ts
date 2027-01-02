@@ -3,7 +3,7 @@ const COUNT = 0x244e9, PARTY = 0x244ec, MEMBER = 100, NATIONAL_NUMBER = 0x31dc82
 const SPECIES = 0x3203cc, SPECIES_SIZE = 28, TYPES = 6, GENDER = 16, ALWAYS_MALE = 0, ALWAYS_FEMALE = 254, NO_GENDER = 255;
 export const MOVES = 0x31c898, MOVE_SIZE = 12, MOVE_NAMES = 0x31977c, MOVE_NAME = 13, ITEMS = 0x5839a0, ITEM_SIZE = 44, LAST_ITEM = 376;
 // Each Pokemon's data is four shuffled blocks. Its own number, modulo 24, gives the place of the species block and the moves block.
-const SPECIES_BLOCK = [0, 0, 0, 0, 0, 0, 1, 1, 2, 3, 2, 3, 1, 1, 2, 3, 2, 3, 1, 1, 2, 3, 2, 3];
+export const SPECIES_BLOCK = [0, 0, 0, 0, 0, 0, 1, 1, 2, 3, 2, 3, 1, 1, 2, 3, 2, 3, 1, 1, 2, 3, 2, 3];
 const MOVES_BLOCK = [1, 1, 2, 3, 2, 3, 0, 0, 0, 0, 0, 0, 2, 3, 1, 1, 3, 2, 2, 3, 1, 1, 3, 2];
 const letter = (c: number): string => (c >= 0xbb && c <= 0xd4 ? String.fromCharCode(65 + c - 0xbb) : c >= 0xd5 && c <= 0xee ? String.fromCharCode(97 + c - 0xd5) : c >= 0xa1 && c <= 0xaa ? String(c - 0xa1) : ({ 0: ' ', 0x1b: 'é', 0xfe: '\n', 0xb8: ',', 0xab: '!', 0xac: '?', 0xad: '.', 0xae: '-', 0xb4: "'", 0xb5: '♂', 0xb6: '♀' })[c] ?? '');
 

@@ -1,6 +1,7 @@
 import { type Paper, Pen } from './pen';
 import { taps } from './taps';
-import { ACCENT, DARK_FAINT, DARK_INK, FAINT, INK, ON_LIGHT, PANEL, TALL, WIDE, edge, flood, slab, stage } from './windows';
+import { ACCENT, DARK_FAINT, DARK_INK, FAINT, INK, ON_LIGHT, PANEL, TALL, WIDE, edge, flood, slab } from './windows';
+import { Ride } from './ride';
 
 /** The first menu: where the player left off on a card of its own, and everything else beside it. The game's menu keeps running underneath and still opens each story. */
 type G = CanvasRenderingContext2D;
@@ -8,15 +9,19 @@ type G = CanvasRenderingContext2D;
 export interface Menu { kind: number; item: number; ready: boolean }
 export type Choice = number | 'online' | 'settings' | 'resume' | 'back';
 interface Row { choice: Choice; name: string; note: string }
-interface Source { paper: Paper; pixel: (x: number, y: number) => number; colours: Uint32Array }
+interface Source { rom: Uint8Array; clock: string; /** The dots to the left of the page on a wide screen. */ left: number; paper: Paper; pixel: (x: number, y: number) => number; colours: Uint32Array }
 
-const CARD = { x: 28, w: 584, y: 190, h: 252 }, LIST = { x: 646, w: 290, h: 92, step: 108 };
+const DOT = 4;
+/** CONTINUE is a bar, taller when it has a save to tell of, and the rest stand in a row below it. */
+const CARD = { x: 160, w: 640, h: 104, full: 208 }, LIST = { w: 204, h: 92, step: 218, gap: 16 };
 /** The words the game writes about its own save, and the paper they are on. */
 const SAID = { left: 16, top: 24, wide: 208, tall: 32 }, WHITE = 0xfa;
 
 export class StartMenu {
   private readonly pen = new Pen();
   private readonly words = Object.assign(document.createElement('canvas'), { width: SAID.wide, height: SAID.tall });
+  private readonly ride = new Ride();
+  private readonly scene = document.createElement('canvas');
   private rows: Row[] = [];
   private saved = false;
   private at = 0;
@@ -54,22 +59,34 @@ export class StartMenu {
     this.press('A');
   }
 
-  draw(g: G, { paper, pixel, colours }: Source, now: number): void {
-    const { pen, rows } = this, card = rows[0]?.name === 'CONTINUE', list = card ? rows.slice(1) : rows, top = TALL / 2 - (list.length * LIST.step - LIST.step + LIST.h) / 2, x = card ? LIST.x : WIDE / 2 - LIST.w / 2;
+  /** The scenery is small, like the game's own, and only its finished picture is made large. That costs a phone next to nothing. */
+  private backdrop(g: G, { rom, clock, left }: Source, now: number): void {
+    const { scene } = this, w = Math.ceil((WIDE + left * 2) / DOT), h = TALL / DOT, small = scene.getContext('2d');
+    if (!small) return;
+    if (scene.width !== w) { scene.width = w; scene.height = h; }
+    this.ride.set(rom, clock);
+    this.ride.draw(small, small, w, h, now);
+    g.imageSmoothingEnabled = false;
+    g.drawImage(scene, -left, 0, w * DOT, TALL);
+  }
+
+  draw(g: G, source: Source, now: number): void {
+    const { paper, pixel, colours } = source;
+    const { pen, rows } = this, card = rows[0]?.name === 'CONTINUE', list = card ? rows.slice(1) : rows, high = this.saved ? CARD.full : CARD.h, top = Math.round((TALL - LIST.h - (card ? high + LIST.gap : 0)) / 2), y = card ? top + high + LIST.gap : top;
     g.save();
-    stage(g, '#1f9a63', WIDE + 40, TALL, now);
+    this.backdrop(g, source, now);
     if (card) {
       const here = this.at === 0;
       g.fillStyle = here ? INK : PANEL;
-      slab(g, CARD.x, CARD.y, CARD.w, CARD.h);
+      slab(g, CARD.x, top, CARD.w, high);
       g.fillStyle = here ? '#ffc43d' : '#3fb57a';
-      edge(g, CARD.x, CARD.y, 12, CARD.h);
-      pen.say(g, paper, 'CONTINUE', CARD.x + 62, CARD.y + 16, 3, here ? DARK_INK : INK, here ? ON_LIGHT : undefined);
-      if (this.saved) this.story(g, pixel, colours, here); else pen.say(g, paper, rows[0]?.note ?? '', CARD.x + 52, CARD.y + 120, 2, here ? DARK_FAINT : FAINT, here ? ON_LIGHT : undefined);
-      taps.add('0', CARD.x, CARD.y, CARD.w, CARD.h, 'A');
+      edge(g, CARD.x, top, 10, high);
+      pen.say(g, paper, 'CONTINUE', CARD.x + 48, top + 10, 2, here ? DARK_INK : INK, here ? ON_LIGHT : undefined);
+      if (this.saved) this.story(g, pixel, colours, here, top); else pen.say(g, paper, rows[0]?.note ?? '', CARD.x + 42, top + 52, 2, here ? DARK_FAINT : FAINT, here ? ON_LIGHT : undefined);
+      taps.add('0', CARD.x, top, CARD.w, high, 'A');
     }
     list.forEach((row, k) => {
-      const n = card ? k + 1 : k, here = n === this.at, y = top + k * LIST.step, under = here ? ON_LIGHT : undefined;
+      const n = card ? k + 1 : k, here = n === this.at, x = CARD.x + k * LIST.step, under = here ? ON_LIGHT : undefined;
       g.fillStyle = here ? INK : PANEL;
       slab(g, x, y, LIST.w, LIST.h);
       g.fillStyle = here ? ACCENT : '#3fb57a';
@@ -85,7 +102,7 @@ export class StartMenu {
   }
 
   /** The name, time, badges and Pokedex the game shows for its save, lifted off its own paper. */
-  private story(g: G, pixel: Source['pixel'], colours: Uint32Array, here: boolean): void {
+  private story(g: G, pixel: Source['pixel'], colours: Uint32Array, here: boolean, top: number): void {
     const image = new ImageData(SAID.wide, SAID.tall), px = new Uint32Array(image.data.buffer);
     for (let i = 0; i < px.length; i++) {
       const c = pixel(SAID.left + (i % SAID.wide), SAID.top + Math.floor(i / SAID.wide));
@@ -93,6 +110,6 @@ export class StartMenu {
     }
     this.words.getContext('2d')?.putImageData(image, 0, 0);
     g.imageSmoothingEnabled = false;
-    g.drawImage(this.words, CARD.x + 34, CARD.y + 98, SAID.wide * 2.5, SAID.tall * 4);
+    g.drawImage(this.words, CARD.x + 30, top + 62, SAID.wide * 2.5, SAID.tall * 4);
   }
 }

@@ -66,7 +66,7 @@ export class Pack {
     for (let line = 0; line < ROWS && scroll + line < lines; line++) this.row(g, m, items[scroll + line], line, cursor, scroll, { chosen: line === cursor, moving: scroll + line === moving, colour: about.colour }, passed);
     this.track(g, scroll, lines);
     g.restore();
-    this.windows.draw(g, pixel, 1, WINDOW_BANK, true);
+    this.windows.draw(g, pixel, 1, WINDOW_BANK, 'number');
     if (fade < 0.97) { flood(g, `rgba(0, 0, 0, ${1 - fade})`); }
     g.restore();
     return true;

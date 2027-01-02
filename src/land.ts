@@ -6,7 +6,7 @@ import { paint, release, scatter, smooth, surface } from './paint3d';
 import { Village } from './village';
 import { type Blueprint, CRAG, FLAT, WET } from './world';
 
-const BANK = 0.7, RISE = 5, FINE = 3, CHUNK = 12, WALL = 2.45, FAINT = 0.02, GHOST = 0.08,
+const BUSY = 22, BANK = 0.7, RISE = 5, FINE = 3, CHUNK = 12, WALL = 2.45, FAINT = 0.02, GHOST = 0.08,
   // The camera looks down at 41 degrees, so rock that climbs more gently than this never hides whoever is behind it.
   CLIMB = 0.66, PEAK = 1.9, LUMP = 0.24, FOOT = 0.06;
 /** Pictures from the game always face the camera. */
@@ -288,8 +288,42 @@ export class Land {
     const px = from.getImageData(column, row, wide, tall).data, solid = (x: number, y: number) => (px[(y * wide + x) * 4 + 3] ?? 0) > 0, rows = Array.from({ length: tall }, (_, y) => y), across = Array.from({ length: wide }, (_, x) => x);
     const shoulder = rows.find((y) => across.filter((x) => solid(x, y)).length > wide * 0.94) ?? 0, above = across.filter((x) => solid(x, shoulder >> 1)), left = above[0] ?? 0, right = (above[above.length - 1] ?? 0) + 1;
     if (shoulder < 8 || left < 4 || wide - right < 4) return null;
-    const pale = rows.filter((y) => { const i = (y * wide + (wide >> 1)) * 4, r = px[i] ?? 0, g = px[i + 1] ?? 0, b = px[i + 2] ?? 0; return y > shoulder + 8 && Math.min(r, g, b) > 150 && Math.max(r, g, b) - Math.min(r, g, b) < 50; });
+    // A wall is pale from side to side. One white mark in the middle is the sign on a Pokemon Center.
+    const light = (x: number, y: number) => { const i = (y * wide + Math.floor(x)) * 4, r = px[i] ?? 0, g = px[i + 1] ?? 0, b = px[i + 2] ?? 0; return Math.min(r, g, b) > 150 && Math.max(r, g, b) - Math.min(r, g, b) < 50; };
+    const pale = rows.filter((y) => y > shoulder + 8 && [0.25, 0.5, 0.75].every((t) => light(left + (right - left) * t, y)));
     return pale.length > 1 ? { left, right, shoulder, roof: (pale[0] ?? 0) - 2, wall: (pale[pale.length - 1] ?? 0) + 2 } : null;
+  }
+
+  /** Roofs are drawn with an empty strip on top and with cut corners. Returns how many rows are empty, and carries the tiles out to both sides below that, so no one sees through the roof. */
+  private tile(from: CanvasRenderingContext2D, column: number, row: number, wide: number, tall: number): number {
+    const image = from.getImageData(column, row, wide, tall), px = new Uint32Array(image.data.buffer), filled = (y: number) => px.subarray(y * wide, (y + 1) * wide).filter((c) => c >>> 24).length;
+    let empty = 0;
+    while (empty < tall >> 1 && filled(empty) < wide * 0.6) empty++;
+    if (empty >= tall >> 1) return 0;
+    for (let y = empty; y < tall; y++) {
+      const line = px.subarray(y * wide, (y + 1) * wide), first = line.findIndex((c) => c >>> 24 > 0);
+      let last = wide - 1;
+      if (first < 0) continue;
+      while (!((line[last] ?? 0) >>> 24)) last--;
+      line.fill(line[first] ?? 0, 0, first);
+      line.fill(line[last] ?? 0, last + 1);
+    }
+    from.putImageData(image, column, row);
+    return empty;
+  }
+
+  /** The stretch of a front wall nearest one end that changes least from side to side, for the walls round the corner. Doors, windows and cut corners change too much. */
+  private plank(from: CanvasRenderingContext2D, column: number, row: number, tall: number, turn: number): { from: number; to: number } {
+    const near = 16, across = 6, px = from.getImageData(turn > 0 ? column : column + 16 - near, row, near, tall).data, step = Array.from({ length: near }, (_, x) => {
+      let sum = 0;
+      for (let y = 2; y < tall - 2 && x + 1 < near; y++) for (let k = 0; k < 4; k++) sum += Math.abs((px[(y * near + x) * 4 + k] ?? 0) - (px[(y * near + x + 1) * 4 + k] ?? 0));
+      return sum;
+    });
+    let best = 0, least = Infinity;
+    for (let x = 1; x + across < near; x++) { const cost = step.slice(x, x + across).reduce((a, b) => a + b, 0) * (1 + (turn > 0 ? x : near - across - x) * 0.03); if (cost < least) { least = cost; best = x; } }
+    // Where every stretch is busy, one line of dots carried along the wall reads as siding. The pattern itself would read as a smear.
+    const width = least / (across * Math.max(1, tall)) > BUSY ? 0.5 : across, start = (turn > 0 ? 0 : 16 - near) + best;
+    return turn > 0 ? { from: start / 16, to: (start + width) / 16 } : { from: (start + width) / 16, to: start / 16 };
   }
 
   /** Machinery painted on a big roof is lifted off to stand by itself, and the tiles beside it close the gap. */
@@ -314,7 +348,7 @@ export class Land {
       yield;
       const first = house[0], last = house[house.length - 1], shell = new Shell();
       if (!first || !last) continue;
-      const middle = (first.x + last.x + 1) / 2, start = Math.min(...house.map((c) => c.top)), front = Math.max(...house.map((c) => c.front)), eaves = Math.min(...house.map((c) => c.eaves)), deep = Math.max(1.5, front - start - 0.4), rows = Math.max(1, eaves - start), pen = upright.getContext('2d', { willReadFrequently: true }), upper = pen && this.storey(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16)), crest = start + (upper ? upper.shoulder / 16 : 0), rise = upper ? 1.15 : Math.min(2, rows * (house.length > 6 ? 0.42 : 0.56));
+      const middle = (first.x + last.x + 1) / 2, start = Math.min(...house.map((c) => c.top)), front = Math.max(...house.map((c) => c.front)), eaves = Math.min(...house.map((c) => c.eaves)), deep = Math.max(1.5, front - start - 0.4), rows = Math.max(1, eaves - start), pen = upright.getContext('2d', { willReadFrequently: true }), upper = pen && this.storey(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16)), empty = pen && !upper ? this.tile(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16)) / 16 : 0, crest = start + (upper ? upper.shoulder / 16 : empty), rise = upper ? 1.15 : Math.min(2, (rows - empty) * (house.length > 6 ? 0.42 : 0.56));
       const ridge = front - deep * 0.76, back = front - deep, lip = front + 0.34, eave = WALL - 0.12, spread = (x: number) => middle + (x - middle) * 1.06;
       const machine = pen && house.length > 6 && this.unbolt(pen, (first.x - left) * 16, (start - top) * 16, house.length * 16, Math.floor(rows * 16));
       yield;
@@ -328,19 +362,25 @@ export class Land {
         shell.quad([[x, 0, front], [x + 1, 0, front], [x + 1, WALL, front], [x, WALL, front]], [[u(x), v(end)], [u(x + 1), v(end)], [u(x + 1), v(eaves)], [u(x), v(eaves)]]);
         const a = spread(x), b = spread(x + 1), under = v(eaves + 0.02), over = v(crest);
         shell.quad([[a, eave, lip], [b, eave, lip], [b, WALL + rise, ridge], [a, WALL + rise, ridge]], [[u(x), under], [u(x + 1), under], [u(x + 1), over], [u(x), over]]);
-        shell.quad([[b, eave, back - 0.25], [a, eave, back - 0.25], [a, WALL + rise, ridge], [b, WALL + rise, ridge]], [[u(x + 1), under], [u(x), under], [u(x), v(crest + 1)], [u(x + 1), v(crest + 1)]], 0.8);
+        // Only as wide as the walls: past them its unlit underside would show as a black flap.
+        shell.quad([[x + 1, eave, back - 0.05], [x, eave, back - 0.05], [x, WALL + rise - 0.02, ridge], [x + 1, WALL + rise - 0.02, ridge]], [[u(x + 1), under], [u(x), under], [u(x), v(crest + 1)], [u(x + 1), v(crest + 1)]], 0.8);
         // The edge of the roof, with a thin dark line of its own underneath.
         shell.quad([[a, eave - 0.14, lip], [b, eave - 0.14, lip], [b, eave, lip], [a, eave, lip]], [[u(x), v(eaves - 0.02)], [u(x + 1), v(eaves - 0.02)], [u(x + 1), v(eaves - 0.1)], [u(x), v(eaves - 0.1)]], 0.7);
         shell.quad([[a, eave - 0.14, lip], [a, eave - 0.14, front], [b, eave - 0.14, front], [b, eave - 0.14, lip]], [[u(x), v(eaves - 0.02)], [u(x), v(eaves - 0.02)], [u(x + 1), v(eaves - 0.02)], [u(x + 1), v(eaves - 0.02)]], 0.45);
       }
       for (const [edge, own, turn] of [[first.x + 0.08, first, 1], [last.x + 0.92, last, -1]] as const) {
-        const inner = turn > 0 ? own.x + 0.2 : own.x + 0.8, outer = turn > 0 ? own.x + 0.5 : own.x + 0.5;
+        const plank = pen ? this.plank(pen, (own.x - left) * 16, (eaves - top) * 16, Math.max(8, Math.floor((own.end - eaves) * 16)), turn) : { from: turn > 0 ? 0.2 : 0.8, to: 0.5 }, inner = own.x + plank.from, outer = own.x + plank.to, peak = WALL + rise - 0.08;
+        const slope = (z: number) => (z > ridge ? WALL + (peak - WALL) * (front - z) / (front - ridge) : WALL + (peak - WALL) * (z - back) / (ridge - back));
         for (let z = front; z > back + 0.01; z -= 1) {
           const far = Math.max(back, z - 1), points: [number, number, number][] = [[edge, 0, far], [edge, 0, z], [edge, WALL, z], [edge, WALL, far]], edges: [number, number][] = [[u(inner), v(own.end)], [u(outer), v(own.end)], [u(outer), v(eaves)], [u(inner), v(eaves)]];
           shell.quad(turn > 0 ? points : [...points].reverse(), turn > 0 ? edges : [...edges].reverse(), 0.86);
         }
-        const flat: [number, number] = [u((inner + outer) / 2), v(eaves + 0.95)];
-        shell.quad([[edge, WALL - 0.02, front], [edge, WALL + rise - 0.08, ridge], [edge, WALL - 0.02, back], [edge, WALL - 0.02, back]], [flat, flat, flat, flat], 0.8);
+        // The boards go on up to the roof, cut along its slope.
+        const cuts = [front, ...Array.from({ length: Math.ceil(deep) }, (_, i) => front - i - 1).filter((z) => z > back + 0.01), ridge, back].sort((m, n) => n - m), base = own.end - 0.45, high = (z: number) => v(Math.max(eaves + 0.3, base - (slope(z) - WALL) * 0.7));
+        cuts.slice(1).forEach((far, i) => {
+          const z = cuts[i] ?? front, points: [number, number, number][] = [[edge, WALL - 0.02, far], [edge, WALL - 0.02, z], [edge, slope(z), z], [edge, slope(far), far]], edges: [number, number][] = [[u(inner), v(base)], [u(outer), v(base)], [u(outer), high(z)], [u(inner), high(far)]];
+          if (z - far > 0.01) shell.quad(turn > 0 ? points : [...points].reverse(), turn > 0 ? edges : [...edges].reverse(), 0.82);
+        });
       }
       if (upper) {
         const col = (px: number) => first.x + px / 16, row = (px: number) => v(start + px / 16), climb = (rows * 16 - upper.wall) / (rows * 16 - upper.shoulder), z = lip + (ridge - lip) * climb, foot = eave + (WALL + rise - eave) * climb, head = foot + 0.42, peak = head + 0.95, a = spread(col(upper.left)), b = spread(col(upper.right)), l = u(col(upper.left)), r = u(col(upper.right)), over = z + 0.2, top2 = z - (z - back) * 0.72, w0 = a + 0.1, w1 = b - 0.1;

@@ -3,12 +3,17 @@ import { type Plate, plate } from './plates';
 import { TYPE_NAMES } from './windows';
 
 /** What the game is waiting for. 'pad' is anything rare enough that the ordinary buttons should come back for it. */
-export type Ask = 'action' | 'moves' | 'yesno' | 'tap' | 'pad';
+export type Ask = 'action' | 'moves' | 'safari' | 'target' | 'yesno' | 'tap' | 'pad';
 /** One place in a party: ready to fight, fainted, or empty. */
 export type Ball = 'ready' | 'out' | 'none';
-export interface MoveCard { name: string; type: number; pp: number; most: number }
+export interface MoveCard { name: string; type: number; pp: number; most: number; note?: string }
 export interface Turn { ask: Ask; cursor: number; moves: MoveCard[]; drawn: boolean; who: string; undo: boolean; balls: { ours: Ball[]; theirs: Ball[] } }
 export interface Reply { button: 'A' | 'B'; cursor?: number; up?: boolean }
+
+/** What the Safari Zone offers instead, in the order of the game's own cursor. */
+export const SAFARI: readonly MoveCard[] = [['BALL', 10, 'Throw'], ['POKéBLOCK', 12, 'Offer'], ['GO NEAR', 11, 'Easier to catch'], ['RUN', 15, 'Leave']].map(([name, type, note]) => ({ name: String(name), type: Number(type), pp: 1, most: 1, note: String(note) }));
+/** Who stands where when choosing a target, as the buttons are laid out: theirs above, ours below. */
+export const PLACES = [3, 1, 0, 2] as const;
 
 const ACTIONS = ['Fight', 'Bag', 'Pokémon', 'Run'] as const;
 const corners = (c: number) => (w: number, t: number) => [[c, 0], [w - c, 0], [w, c], [w, t - c], [w - c, t], [c, t], [0, t - c], [0, c]] as [number, number][];
@@ -78,7 +83,9 @@ export class Bout {
     const { ask, cursor, moves, drawn, balls, who, undo } = turn, now = JSON.stringify(turn);
     if (now === this.shown) return;
     this.shown = now;
-    this.root.dataset.ask = ask;
+    const cards = ask === 'moves' || ask === 'safari' || ask === 'target';
+    this.root.dataset.ask = cards ? 'moves' : ask;
+    this.root.toggleAttribute('data-fixed', ask === 'safari');
     this.root.toggleAttribute('data-bare', !drawn);
     for (const side of ['ours', 'theirs'] as const) {
       this.rows[side].hidden = !balls[side].length;
@@ -89,10 +96,10 @@ export class Bout {
     this.ask.forEach((b, i) => b.toggleAttribute('data-here', ask === 'yesno' && i === cursor));
     this.actions.forEach((b, i) => b.toggleAttribute('data-here', ask === 'action' && i === cursor));
     this.moves.forEach((b, i) => {
-      const m = moves[i], [name, note] = [b.querySelector('b'), b.querySelector('small')], words = m ? `${TYPE_NAMES[m.type] ?? ''} ${m.pp}/${m.most}` : '';
+      const m = moves[i]?.name ? moves[i] : undefined, [name, note] = [b.querySelector('b'), b.querySelector('small')], words = m ? m.note ?? `${TYPE_NAMES[m.type] ?? ''} ${m.pp}/${m.most}` : '';
       b.classList.toggle('none', !m);
       b.disabled = !m;
-      b.toggleAttribute('data-here', ask === 'moves' && i === cursor);
+      b.toggleAttribute('data-here', cards && i === cursor);
       b.toggleAttribute('data-spent', m?.pp === 0);
       const colour = VIVID[m?.type ?? -1] ?? '#5a6883', face = this.faces.get(b);
       if (m && face && face.colour !== colour) { face.colour = colour; this.paint(b); }

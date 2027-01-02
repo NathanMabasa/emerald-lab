@@ -2,7 +2,7 @@
 import type { Air } from './sky';
 
 export type Terrain = 'field' | 'cave' | 'deep' | 'room';
-export interface Place { key: string; floor: HTMLCanvasElement; tree: HTMLCanvasElement | null; grass: HTMLCanvasElement | null; wall: HTMLCanvasElement | null; terrain: Terrain; water: boolean; shore: boolean }
+export interface Place { key: string; floor: HTMLCanvasElement; tree: HTMLCanvasElement | null; grass: HTMLCanvasElement | null; wall: HTMLCanvasElement | null; terrain: Terrain; water: boolean; shore: boolean; lawn: number; surf: HTMLCanvasElement | null }
 
 const W = 960, H = 640, HORIZON = 142, FOCAL = 690, EYE = 70, FAR = 760, PIVOT = 230, OVERSCAN = 60;
 const GROUND = 512, ROOM_DEPTH = 470, BACK_WALL = HORIZON + Math.round((FOCAL * EYE) / ROOM_DEPTH);

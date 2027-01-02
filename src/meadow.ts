@@ -15,6 +15,9 @@ const ASH_SET = 0x3df7ac, ASH_TRUNKS = new Set([0x20d, 0x20f, 0x26b, 0x26d, 0x27
 const ASH_CLIFFS = new Set([0x269, 0x26a, 0x27a]), ASH_GROUND = new Set([0x271, 0x279, 0x315]);
 export const isAshCliff = (artwork: number, id: number): boolean => artwork === ASH_SET && ASH_CLIFFS.has(id);
 export const liesFlat = (artwork: number, id: number): boolean => artwork === ASH_SET && (ASH_CLIFFS.has(id) || ASH_GROUND.has(id));
+/** Lava blocks the way like rock does, but it is a surface and not a slope. Groudon's cave has its own squares for it. */
+const TERRA_SET = 0x3df8cc, LAVA = new Map([[LAVARIDGE_SET, new Set([0x21c, 0x2bd, 0x31e, 0x333])], [TERRA_SET, new Set([0x35f, 0x364])]]);
+export const isLava = (artwork: number, id: number): boolean => LAVA.get(artwork)?.has(id) ?? false;
 export const isHighlandTree = (artwork: number, id: number) => (artwork === LAVARIDGE_SET && HIGHLAND.has(id)) || (artwork === ASH_SET && ASH_TREES.has(id));
 /** Trees right below a ledge or a pond, whose squares have the bank painted behind them. */
 const BANKED = new Set([508, 509]), BANK = 2;

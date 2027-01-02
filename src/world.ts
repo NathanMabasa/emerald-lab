@@ -2,7 +2,7 @@
 import { type Place as Spot, drawFall } from './falls';
 import type { Water } from './surf';
 import { Arena, type Place, type Terrain } from './arena';
-import { FINE, Meadow, isAshCliff, isHighlandTree, liesFlat } from './meadow';
+import { FINE, Meadow, isAshCliff, isHighlandTree, isLava, liesFlat } from './meadow';
 import { type Piece, beforeTree, fence, isHedge, shapeOf } from './rails';
 import type { Air, Light } from './sky';
 import { hasForest, isTreetop, layOut, standingHeight, steady, treetops } from './treetops';
@@ -18,7 +18,7 @@ export interface Actor { image: ImageData; x: number; y: number; w: number; h: n
 // Buildings peek in from below before their doors do, so read far enough down to know where each one ends.
 const LEFT = 13, RIGHT = 14, UP = 15, DOWN = 14;
 const COLS = LEFT + RIGHT, ROWS = UP + DOWN, TW = COLS * 16, TH = ROWS * 16;
-const UNDEFINED = 0x3ff, MAP_HEADER = 0x37318, UNFADED_COLOURS = 0x37714, SETTLE_MS = 1500, BORDER = 7,
+const ISLAND_EDGES = 9, UNDEFINED = 0x3ff, MAP_HEADER = 0x37318, UNFADED_COLOURS = 0x37714, SETTLE_MS = 1500, BORDER = 7,
   // The last is a door the story keeps locked, as in Sootopolis.
   DOORS = new Set([0x60, 0x69, 0x8b]);
 const NEARBY = 26, LAYOUT_ID = 0x12, FLAT_TOP = 32;
@@ -38,10 +38,13 @@ const DOORLESS: Record<number, readonly (readonly [number, number, number, numbe
   8: [[2, 4, 6, 9, 9], [52, 54, 25, 28, 28], [4, 6, 18, 21, 21], [1, 3, 24, 27, 27], [56, 58, 17, 20, 20], [30, 32, 1, 4, 4], [22, 24, 2, 5, 5], [27, 29, 1, 4, 4], [51, 53, 1, 4, 4], [54, 56, 2, 5, 5], [52, 54, 9, 12, 12], [53, 55, 16, 19, 19], [0, 2, 17, 20, 20], [53, 55, 34, 37, 37],
     [23, 23, 1, 2, 2], [28, 28, 0, 1, 1], [52, 52, 0, 1, 1], [55, 55, 1, 2, 2], [53, 53, 8, 9, 9], [54, 54, 15, 16, 16], [1, 1, 16, 17, 17], [54, 54, 33, 34, 34]],
   27: [[29, 33, 106, 110, 113]], // Route 111: Trainer Hill
+  29: [[32, 35, 2, 5, 5]], // Route 113: the glass workshop, which has a gap in its wall
 };
+/** Nobody can walk on a berry patch, but it is earth, not a thing that stands up. */
+const BERRY_SOIL = 0xa0;
 /** Doors on the row above the one the game marks as a door. Left out, they split their house in two. */
 const DOOR_TOPS = 0x3df77c, DOOR_TOP = 0x281;
-const TALL_GRASS = new Set([0x02, 0x03, 0x24]), WATER = new Set([0x10, 0x11, 0x12, 0x13, 0x14, 0x15]);
+const TALL_GRASS = new Set([0x02, 0x03, 0x24]), CURRENTS = [0x50, 0x51, 0x52, 0x53], WATER = new Set([0x10, 0x11, 0x12, 0x13, 0x14, 0x15, ...CURRENTS]);
 const FALLING = 0x13, FALLS_NEAR = 16, FOAM = 11;
 const WALL = 2, WALL_H = WALL * 16, TALLEST_BUILDING = 9;
 // The game draws people taller than doorways, and tilting the view flattens house fronts further. Outdoors, people shrink and fronts grow until they fit.
@@ -53,6 +56,8 @@ const TREE_TIP = [0, 0, 0x20cd, 0x20cc].map((tile) => tile || -1);
 /** Towns draw parts of their gym with their own squares, but all eight share this door. A gym's wide flat roof needs a taller front than a house to look its size. */
 const GYM_DOOR = 0x1cd, LOCKED_GYM = 0x250, SOOTOPOLIS_SET = 0x3df83c, GYM_LIFT = 1.4, STANDING = new Set([0x003, 0x130, 0x131]), STEP = 3, GYM_ROOF = 48;
 const CLIFF = [0x064, 0x0a3] as const, isRock = (id: number) => id >= CLIFF[0] && id <= CLIFF[1];
+/** The plain rock around a cave mouth, which would pass for the wall beside a door. Small rocks in the sea are drawn together with the water around them, so they can only lie flat on it. */
+const CAVE_MOUTH_ROCK = 0xa9, SEA_ROCKS = [0x150, 0x184] as const, SHARED_SQUARES = 512, isStone = (id: number) => isRock(id) || (id >= SEA_ROCKS[0] && id <= SEA_ROCKS[1]);
 const raised = (z: number) => (z > 0 ? (z * FRONT_H) / WALL_H : z);
 const DISTANCE = 420, SCALE = 4.4;
 // Looking down shortens upright things; this gives them back most of their drawn height.
@@ -206,6 +211,7 @@ const PIECES_KEPT = 2;
 const canvas = (width: number, height: number) => Object.assign(document.createElement('canvas'), { width, height });
 const artwork = (): Artwork => ({ ground: canvas(TW, TH), solid: canvas(TW, TH), props: canvas(TW, TH), dark: canvas(TW, TH) });
 
+const SHALLOWS = 0x17, DIVES = [0x11, 0x12];
 export class World {
   private art = artwork();
   private stored: Stored | null = null;
@@ -256,6 +262,7 @@ export class World {
   private square(id: number, layer: 0 | 1, out: Uint32Array, ox: number, oy: number, without?: Uint8Array): number {
     const { u8, u16, u32, rom, vram, stored } = this.m, { set, index } = this.tileset(id), art = stored?.tiles ?? u8, first = stored ? 0 : vram;
     const table = (u32[(set + 12) >> 2] ?? 0) - 0x08000000 + rom + index * 16 + layer * 8;
+    const kind = this.shoal.size ? this.behaviour(id) : 0, shoal = kind === SHALLOWS || (WATER.has(kind) && !DIVES.includes(kind));
     let drawn = 0;
     for (let q = 0; q < 4; q++) {
       const entry = u16[(table + q * 2) >> 1] ?? 0;
@@ -264,11 +271,30 @@ export class World {
       for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
         const tx = entry & 0x400 ? 7 - x : x, ty = entry & 0x800 ? 7 - y : y, pair = art[tile + ty * 4 + (tx >> 1)] ?? 0, c = tx & 1 ? pair >> 4 : pair & 15;
         if (!c || without?.[bank | c]) continue;
-        out[(oy + (q >> 1) * 8 + y) * TW + ox + (q & 1) * 8 + x] = this.colours[bank | c] ?? 0;
+        out[(oy + (q >> 1) * 8 + y) * TW + ox + (q & 1) * 8 + x] = (shoal && this.shoal.get(this.colours[bank | c] ?? 0)) || (this.colours[bank | c] ?? 0);
         drawn++;
       }
     }
     return drawn;
+  }
+
+  /** The game paints shallow sea a flat grey, which looks like concrete from the side. While painting, those greys become clear water over sand. Everything that judges a square by its colours still sees the game's own. */
+  private shoal = new Map<number, number>();
+
+  private clearShoals(plan: Plan, map: MapView): void {
+    const counts = new Map<number, number>(), px = new Uint32Array(TW * 16);
+    for (let i = 0; i < plan.kind.length; i++) {
+      const v = this.cell(map, i % map.width, Math.floor(i / map.width)), id = v & 0x3ff;
+      if (!(v & 0xc00) && this.behaviour(id) === SHALLOWS) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    const usual = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (usual === undefined) return;
+    this.square(usual, 0, px, 0, 0);
+    this.square(usual, 1, px, 0, 0);
+    for (const c of new Set(px)) {
+      const r = c & 255, g = (c >> 8) & 255, b = (c >> 16) & 255;
+      if (c && Math.max(r, g, b) - Math.min(r, g, b) <= 70 && r + g + b >= 330) this.shoal.set(c, ((c & 0xff000000) | (Math.min(255, Math.round(b * 1.08)) << 16) | (Math.min(255, Math.round(g * 1.12)) << 8) | Math.round(r * 0.44)) >>> 0);
+    }
   }
 
   /** Set while drawing trees whole, so the squares behind them leave out the tips painted over them. */
@@ -306,7 +332,8 @@ export class World {
   private cell(map: MapView, x: number, y: number): number {
     const { u16, u32, wram, rom } = this.m, inside = x >= 0 && y >= 0 && x < map.width && y < map.height;
     const v = inside ? u16[(wram + map.data + (y * map.width + x) * 2) >> 1] ?? 0 : UNDEFINED;
-    if ((v & 0x3ff) !== UNDEFINED) return v;
+    // The whole value counts. Sootopolis has a real floor whose number is the same as the mark for no square at all.
+    if (v !== UNDEFINED) return v;
     // Past the map's edge the game repeats a two by two pattern, usually trees or water.
     const layout = (u32[(wram + MAP_HEADER) >> 2] ?? 0) - 0x08000000 + rom, border = (u32[(layout + 8) >> 2] ?? 0) - 0x08000000 + rom;
     return (u16[(border >> 1) + ((x + 1) & 1) + ((y + 1) & 1) * 2] ?? 0) | 0xc00;
@@ -376,8 +403,8 @@ export class World {
       if (sapling) this.standsClear(id);
       if (this.treetop(id)) { village = true; continue; }
       door[i] = DOORS.has(b) ? 1 : 0;
-      solid[i] = door[i] || (v & 0xc00 && !(b >= 0x38 && b <= 0x3f)) || (id === DOOR_TOP && this.tileset(id).set - this.m.rom === DOOR_TOPS) ? 1 : 0;
-      if (!solid[i]) { const seen = WATER.has(b) ? waters : walkable; seen.set(id, (seen.get(id) ?? 0) + 1); }
+      solid[i] = door[i] || (v & 0xc00 && b !== BERRY_SOIL && !(b >= 0x38 && b <= 0x3f)) || (id === DOOR_TOP && this.tileset(id).set - this.m.rom === DOOR_TOPS) ? 1 : 0;
+      if (!solid[i] && !CURRENTS.includes(b)) { const seen = WATER.has(b) ? waters : walkable; seen.set(id, (seen.get(id) ?? 0) + 1); }
       else kind[i] = !door[i] && (sapling || isHighlandTree(this.tileset(id).set - this.m.rom, id) || (leafy(id) && !isRock(id))) ? 1 : 0;
     }
     yield;
@@ -410,7 +437,9 @@ export class World {
       uses.set(id, (uses.get(id) ?? 0) + 1);
       if (!hasDoor) apart.set(id, (apart.get(id) ?? 0) + 1);
     }
-    for (const [id, n] of uses) if (isRock(id) || n >= EVERYWHERE || (apart.get(id) ?? 0) * 2 > n) scenery.add(id);
+    scenery.add(CAVE_MOUTH_ROCK);
+    // The game walls off some stretches of sea. Those must never be built up with the houses on the shore.
+    for (const [id, n] of uses) if ((id < SHARED_SQUARES && WATER.has(this.behaviour(id))) || isRock(id) || n >= EVERYWHERE || (apart.get(id) ?? 0) * 2 > n) scenery.add(id);
     const bricks = new Set<number>(), gym = new Uint8Array(w * h);
     for (const { group, hasDoor } of groups.sort((a, b) => Number(b.hasDoor) - Number(a.hasDoor))) {
       // The building ends at its door; a sign or fence in front of it stays separate.
@@ -510,7 +539,9 @@ export class World {
       // Lamp heads and tall signs overhang the square behind them.
       if (!solid[i] && !this.treetop(id) && kind[i] === 0 && kind[i + w] === OBJECT && solid[i + w] && !this.meadow.isFlower(id) && this.overhead(id) && this.square(id, 1, scrap, 0, 0) > 0) kind[i] = OBJECT;
     }
-    for (let i = 0; i < w * h; i++) if (kind[i] === OBJECT && liesFlat(this.tileset(idAt(i)).set - this.m.rom, idAt(i))) kind[i] = 0;
+    // Water lies flat, unless a roof behind is drawn over it. The tip of a rock lies flat with the rock.
+    const sunken = (i: number) => WATER.has(this.behaviour(idAt(i))) && (idAt(i) < SHARED_SQUARES || !this.overhead(idAt(i))), tip = (i: number) => !solid[i] && isStone(idAt(i + w));
+    for (let i = 0; i < w * h; i++) if (kind[i] === OBJECT && (liesFlat(this.tileset(idAt(i)).set - this.m.rom, idAt(i)) || sunken(i) || tip(i) || isStone(idAt(i)))) kind[i] = 0;
     return { village, key, kind, floor, leafy, wall: 0, cornered: false, lifted: new Uint8Array(w * h), gym, afloat, sea, lawn, front: this.fronts(kind, w, h), eaves: this.eaves(w, h), beneath: new Uint16Array(w * h) };
   }
 
@@ -575,7 +606,7 @@ export class World {
     for (let i = 0; i < w * h; i++) {
       const x = i % w, y = Math.floor(i / w), v = this.m.u16[(this.m.wram + map.data + i * 2) >> 1] ?? 0, id = v & 0x3ff;
       const outside = x < BORDER || y < BORDER || x >= w - BORDER - 1 || y >= h - BORDER;
-      if (outside || id === UNDEFINED || isEmpty(id)) kind[i] = VOID;
+      if (outside || v === UNDEFINED || isEmpty(id)) kind[i] = VOID;
       else if (v & 0xc00) kind[i] = FURNITURE;
       else walkable.set(id, (walkable.get(id) ?? 0) + 1);
     }
@@ -812,8 +843,8 @@ export class World {
   private heights(map: MapView, plan: Plan, left: number, top: number, wide: number, tall: number, kind: (x: number, y: number) => number): Blueprint['relief'] {
     const level = new Float32Array(wide * tall), state = new Uint8Array(wide * tall), { width: w, height: h } = map, town = TOWNS.has(this.m.u8[this.m.wram + MAP_HEADER + MAP_KIND] ?? 0);
     for (let r = 0; r < tall; r++) for (let c = 0; c < wide; c++) {
-      const x = left + c, y = top + r, i = r * wide + c, v = this.cell(map, x, y), id = v & 0x3ff, up = v >> 12, solid = (v & 0xc00) !== 0, what = kind(x, y);
-      if (WATER.has(this.behaviour(id))) state[i] = WET;
+      const x = left + c, y = top + r, i = r * wide + c, v = this.cell(map, x, y), id = v & 0x3ff, up = v >> 12, solid = (v & 0xc00) !== 0 && this.behaviour(id) !== BERRY_SOIL, what = kind(x, y);
+      if (WATER.has(this.behaviour(id)) || isLava(this.tileset(id).set - this.m.rom, id)) state[i] = WET;
       else if (what === BUILDING) {
         const front = x >= 0 && x < w && y >= 0 && y < h ? plan.front[y * w + x] ?? y : y, below = this.cell(map, x, Math.max(y + 1, front)), stand = below >> 12;
         if (!(below & 0xc00) && stand >= GROUND && stand < 15) { state[i] = FLAT; level[i] = (Math.min(HIGHEST, stand) - GROUND) * STEP_UP; }
@@ -938,7 +969,9 @@ export class World {
     if (boxes.length) this.unload(pens, plan, map, pieces, walls);
     const tone = { r: 0, g: 0, b: 0 };
     for (const { x, top, end } of walls) { const p = upright?.getImageData(x * 16 + 8, (top + end) * 8, 1, 1).data; tone.r += ((p?.[0] ?? 0) / 255) ** 2.2 / walls.length; tone.g += ((p?.[1] ?? 0) / 255) ** 2.2 / walls.length; tone.b += ((p?.[2] ?? 0) / 255) ** 2.2 / walls.length; }
-    return { key: this.mapKey(memory, map), left: 0, top: 0, wide: w, tall: h, ground: sheets[0], upright: sheets[1], props: sheets[2], walls, pieces, sides: walls.length ? sides : [], bounds, high: boxes.length ? 2 : plan.wall, tone, boxes, seats: boxes.length ? [] : this.seats(SEATS[set] ?? [], map, plan, pens, pieces, walls) };
+    // Mossdeep's gym is islands over darkness. A wall on every ragged edge would only hide whoever walks there.
+    const islands = ([1, -1] as const).every((turn) => new Set(sides.filter((o) => o.turn === turn).map((o) => o.x)).size > ISLAND_EDGES);
+    return { key: this.mapKey(memory, map), left: 0, top: 0, wide: w, tall: h, ground: sheets[0], upright: sheets[1], props: sheets[2], walls, pieces, sides: walls.length && !islands ? sides : [], bounds, high: boxes.length ? 2 : plan.wall, tone, boxes, seats: boxes.length ? [] : this.seats(SEATS[set] ?? [], map, plan, pens, pieces, walls) };
   }
 
   /** Tells things from the floor they were painted on: whatever cannot be reached from the edge of the square through colours the bare floor has. */
@@ -1179,8 +1212,9 @@ export class World {
       votes.set(id, (votes.get(id) ?? 0) + 1);
     }
     const ground = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 1, floor = this.picture([[ground]]);
+    const seas = new Map<number, number>();
     let tree: HTMLCanvasElement | null = null, nearest = NEARBY, wet = 0;
-    for (let y = hy - 9; y <= hy + 9; y++) for (let x = hx - 9; x <= hx + 9; x++) if (WATER.has(this.behaviour(idAt(x, y)))) wet++;
+    for (let y = hy - 9; y <= hy + 9; y++) for (let x = hx - 9; x <= hx + 9; x++) { const id = idAt(x, y); if (WATER.has(this.behaviour(id))) { wet++; seas.set(id, (seas.get(id) ?? 0) + 1); } }
     const consider = (ids: number[][], away: number) => {
       const found = this.cutOut(this.picture(ids), floor), px = found.getContext('2d')?.getImageData(0, 0, found.width, found.height).data;
       if (!px) return;
@@ -1204,7 +1238,8 @@ export class World {
       const edge = [[idAt(-1, -1), idAt(-2, -1)], [idAt(-1, -2), idAt(-2, -2)]];
       if (!tree && edge.flat().every((id) => id !== ground && !WATER.has(this.behaviour(id)) && this.leafy(id))) consider(edge, 0);
     }
-    return { key, floor, water, terrain, shore: wet > 60, wall: terrain === 'room' ? this.backWall(map, kind, hx, hy) : null, tree, grass: grass >= 0 ? this.cutOut(this.picture([[grass]]), floor) : null };
+    const lawn = [...votes].reduce((n, [id, k]) => n + (this.grassy(id) ? k : 0), 0) / Math.max(1, [...votes.values()].reduce((n, k) => n + k, 0));
+    return { key, floor, water, lawn, terrain, shore: wet > 60, surf: wet > 60 ? this.picture([[[...seas].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ground]]) : null, wall: terrain === 'room' ? this.backWall(map, kind, hx, hy) : null, tree, grass: grass >= 0 ? this.cutOut(this.picture([[grass]]), floor) : null };
   }
 
   /** The longest stretch of back wall near the hero, copied whole so it keeps its windows and trim. */
@@ -1227,6 +1262,16 @@ export class World {
 
   private leafy(id: number): boolean {
     return this.plan?.leafy(id) ?? false;
+  }
+
+  /** True for a square that is mostly green, whatever green this place uses for its grass. */
+  private grassy(id: number): boolean {
+    const px = new Uint32Array(TW * 16);
+    this.square(id, 0, px, 0, 0);
+    this.square(id, 1, px, 0, 0);
+    let r = 0, g = 0, b = 0;
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) { const c = px[y * TW + x] ?? 0; r += c & 255; g += (c >> 8) & 255; b += (c >> 16) & 255; }
+    return g > Math.max(r, b) + 20 * 256;
   }
 
   private picture(ids: number[][]): HTMLCanvasElement {
@@ -1282,6 +1327,7 @@ export class World {
     const liftedAt = (c: number, r: number) => (inside(firstX + c, firstY + r) ? plan.lifted[(firstY + r) * map.width + firstX + c] ?? 0 : 0);
     const stands = (c: number, r: number) => kindAt(c, r) === FURNITURE || liftedAt(c, r) === SIDE;
     this.tipless = soft;
+    if (soft) this.clearShoals(plan, map);
     const sheets = [0, 1, 2].map(() => new ImageData(TW, TH)) as [ImageData, ImageData, ImageData];
     const [flatPx, upPx, propPx] = sheets.map((i) => new Uint32Array(i.data.buffer)) as [Uint32Array, Uint32Array, Uint32Array];
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
@@ -1324,6 +1370,7 @@ export class World {
       r = end - 1;
     }
     this.tipless = false;
+    this.shoal.clear();
     [art.ground, art.solid, art.props].forEach((to, i) => to.getContext('2d')?.putImageData(sheets[i] as ImageData, 0, 0));
     this.silhouette(art.solid, art.dark);
 
@@ -1612,7 +1659,7 @@ export class World {
     let y = from;
     while (y < map.height && x >= 0 && x < map.width && plan.kind[y * map.width + x] === 1) y++;
     const inside = x >= 0 && x < map.width && y >= 0 && y < map.height;
-    const undefinedAt = inside && (this.m.u16[(this.m.wram + map.data + (Math.max(0, y - 1) * map.width + x) * 2) >> 1] ?? 0) % 1024 === UNDEFINED;
+    const undefinedAt = inside && (this.m.u16[(this.m.wram + map.data + (Math.max(0, y - 1) * map.width + x) * 2) >> 1] ?? 0) === UNDEFINED;
     // The border pattern starts on odd rows, so its trees always end on odd rows too.
     return inside && !undefinedAt ? y : y & 1 ? y : y + 1;
   }

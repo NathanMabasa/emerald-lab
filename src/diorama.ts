@@ -7,10 +7,11 @@ import { Finisher } from './finish';
 import { Glade } from './glade';
 import { Hall } from './hall';
 import { Land } from './land';
+import type { Mood } from './moments';
 import { Motes } from './motes';
 import { type Nature, loadNature } from './nature';
 import { PITCH, paint, shared, surface } from './paint3d';
-import type { Air } from './sky';
+import { type Air, lightning } from './sky';
 import { Steps } from './steps';
 import { type Actor, type MapView, type Memory, PEOPLE, World } from './world';
 
@@ -22,9 +23,11 @@ const ROOMY = 7000;
 /** How long each picture may spend building: a little while walking, more when the hero is already there. */
 const IDLE = 3, HURRY = 14, UNSEEN = 100, MOST_UNSEEN = 1000, APPEAR = 220;
 // Looking down shortens people, so they are drawn a little taller to look right.
-const UPRIGHT = 1.2, STEADY = 3, NUDGE = 0.25;
+const UPRIGHT = 1.2, STEADY = 3, UNDERFOOT = 24, NUDGE = 0.25;
 /** Best first. The picture steps down by itself when a phone cannot keep up. */
 const QUALITY = [{ sharp: 2, smooth: true, shadow: 2048 }, { sharp: 1.5, smooth: true, shadow: 2048 }, { sharp: 1.25, smooth: false, shadow: 1536 }, { sharp: 1, smooth: false, shadow: 1024 }, { sharp: 0.75, smooth: false, shadow: 1024 }] as const;
+/** The share of grass around the hero that makes a battlefield green, and how far the camera moves in on a legend. */
+const LUSH = 0.2, LEAN_IN = 0.3;
 const mix = (a: Color, b: Color, t: number) => a.clone().lerp(b, t);
 
 /** What kind of place the hero is in. */
@@ -67,7 +70,7 @@ export class Diorama {
   private readonly figures: Figure[] = [];
   private readonly lands: (Land | Hall)[] = [];
   private land: Land | Hall | null = null;
-  private glade: { of: string; scene: Glade | Den } | null = null;
+  private glade: { of: string; spot: string; scene: Glade | Den } | null = null;
   private size = '';
   private readonly pace = new Pace(QUALITY.length);
   /** The step the lights and the picture are set up for. */
@@ -137,6 +140,11 @@ export class Diorama {
 
   /** True while the hero's surroundings are still being built and only the dark shows. */
   waiting = false;
+  private shown: Land | Hall | null = null;
+  /** The mood of the place the hero is in, if it has one of its own. */
+  mood: Mood | null = null;
+  /** How close the hero has come to a legend, from 0 to 1. The camera leans in and the light falls. */
+  awe = 0;
 
   /** Draws the hero's surroundings. False while there is nothing built to show yet. */
   walk(memory: Memory, map: MapView, place: Setting, actors: Actor[], air: Air, dark: number, fade: number, now: number): boolean {
@@ -144,16 +152,19 @@ export class Diorama {
     const found = this.settle(memory, map, place);
     this.waiting = !found;
     // Pictures are slow to come while an area is built, which says nothing about how well this phone draws one.
-    if (!found) { this.blank(); this.dark = now; this.last = 0; return false; }
-    const { land } = found;
+    if (!found) { this.blank(); this.dark = now; this.last = 0; this.shown = null; return false; }
+    const { land } = found, fresh = this.shown !== land, cut = fresh && (!this.shown || this.shown instanceof Land !== land instanceof Land);
+    this.shown = land;
     // Until a joined area is ready the hero walks on across the old one, which already shows its edge.
     if (found.x || found.z) map = { ...map, heroX: map.heroX + found.x, heroY: map.heroY + found.z };
     fade *= Math.min(1, (now - this.dark) / APPEAR);
     const x = map.heroX + BORDER + (120 - map.left) / 16, z = map.heroY + BORDER + (88 - map.top) / 16, time = now / 1000, aspect = this.fit(this.camera);
     this.aloft = this.world.aloft(memory);
     const high = land instanceof Land && land.raised(x, z, this.aloft) ? land.footAt(x, z, this.aloft) : land.heightAt(x, z);
-    this.floor += (high - this.floor) * (1 - 0.82 ** (this.step * 60));
-    const [cx, cz, near] = land instanceof Hall ? this.frame(land, x, z, aspect) : [x, z, 1], inside = land instanceof Hall, away = (AWAY / this.zoom) * near * Math.max(1, 1.5 / aspect) * (inside ? STEP_BACK : 1), view = inside ? ROOM_VIEW : VIEW, target = new Vector3(cx, this.floor + 0.55, cz - 0.2);
+    // After a dark screen everything starts where it belongs. Easing there from the last place would show as a lurch.
+    this.floor = cut ? high : this.floor + (high - this.floor) * (1 - 0.82 ** (this.step * 60));
+    if (cut) this.hidden = land.hides(x, z) ? 1 : 0;
+    const [cx, cz, near] = land instanceof Hall ? this.frame(land, x, z, aspect) : [x, z, 1], inside = land instanceof Hall, away = (AWAY / this.zoom) * near * Math.max(1, 1.5 / aspect) * (inside ? STEP_BACK : 1) * (1 - this.awe * LEAN_IN), view = inside ? ROOM_VIEW : VIEW, target = new Vector3(cx, this.floor + 0.55, cz - 0.2);
     this.camera.position.set(cx, target.y + Math.sin(PITCH) * away, target.z + Math.cos(PITCH) * away);
     this.camera.lookAt(target);
     if (this.camera.fov !== view) { this.camera.fov = view; this.camera.updateProjectionMatrix(); }
@@ -161,9 +172,10 @@ export class Diorama {
     const open = place === 'field', sunny = open ? air.calm * (1 - air.lamp) : 0, gold = open ? this.dusk(air) * air.calm : 0;
     this.shine(0, air, target, 14);
     this.deepen(0, air);
+    this.strike(0, air);
     shared.dapple.value = sunny;
     this.place(land, map, actors, fade);
-    if (land instanceof Land) { land.lit = air.lamp; land.yield(x, z, this.step); }
+    if (land instanceof Land) { land.lit = air.lamp; land.yield(x, z, fresh ? Infinity : this.step); }
     const lamps = [...land.lamps].sort((a, b) => a.distanceToSquared(target) - b.distanceToSquared(target));
     this.lamps.forEach((lamp, i) => { const at = lamps[i]; lamp.intensity = at ? air.lamp * 7 : 0; if (at) lamp.position.copy(at); });
     this.lantern.position.set(x, high + 1.5, z + 0.7);
@@ -171,6 +183,7 @@ export class Diorama {
     shared.time.value = time;
     shared.wind.value = 1 + air.rain * 1.3 + air.sand * 1.5;
     this.tread(memory, land, map, x, z);
+    this.motes[0].spark = this.motes[1].spark = this.mood;
     this.motes[0].update(time, target, this.canvas.height, air, place, land instanceof Land && land.plan.plants.length > 0);
     const mist = open ? this.mist(air) : dark ? paint(2, 2, 5) : (INSIDE[place] as Color);
     this.outside.background = mist;
@@ -183,6 +196,7 @@ export class Diorama {
     this.watch(now);
     const time = now / 1000, scene = this.ground(memory, map, place);
     if (!scene) return false;
+    if (this.mood?.storm) air = { ...air, calm: Math.min(air.calm, 0.45), flash: lightning(now) };
     this.fit(this.lens);
     this.lens.position.set(view.pan * 0.0286 + view.shake * 0.006, 1.15, 0);
     this.lens.rotation.set((-9.5 * Math.PI) / 180, view.pan * 0.0058, 0, 'YXZ');
@@ -191,16 +205,20 @@ export class Diorama {
     this.lens.updateMatrixWorld();
     const middle = new Vector3(0, 0, -9), sun = this.shine(1, air, middle, 17), mist = scene instanceof Den ? place === 'room' ? scene.tone.clone().multiplyScalar(0.5) : INSIDE[place] as Color : this.mist(air), dusk = this.dusk(air);
     this.deepen(1, air);
+    this.strike(1, air);
     this.arena.background = scene instanceof Den ? mist : null;
+    this.lean(1);
     if (scene instanceof Den) this.enclose(place);
     else {
       const { sky } = scene;
       scene.dapple.value = air.calm * (1 - air.lamp * 0.7);
       sky.high.value.copy(mix(mix(mix(paint(48, 128, 222), paint(92, 104, 196), dusk), paint(10, 16, 44), air.lamp), paint(104, 118, 138), (1 - air.calm) * (1 - air.lamp * 0.8)));
+      if (this.mood?.storm) { sky.high.value.lerp(paint(10, 30, 58), 0.8); mist.lerp(paint(70, 120, 128), 0.7); }
       sky.low.value.copy(mist);
+      if (air.flash) { sky.high.value.lerp(paint(206, 222, 255), air.flash * 0.7); sky.low.value.lerp(paint(226, 236, 255), air.flash * 0.6); }
       sky.sun.value.copy(sun).setZ(-Math.abs(sun.z)).setY(sun.y * 0.42);
       sky.glow.value.copy(mix(mix(paint(255, 244, 220), paint(255, 176, 96), dusk), paint(168, 190, 255), air.lamp)).multiplyScalar(air.calm);
-      sky.time.value = time;
+      sky.time.value = this.mood?.storm ? time * 9 : time;
       sky.night.value = air.lamp * air.calm;
     }
     shared.time.value = time;
@@ -214,13 +232,19 @@ export class Diorama {
 
   /** The battlefield for where the hero is, kept until they fight somewhere else. */
   private ground(memory: Memory, map: MapView, place: Setting): Glade | Den | null {
-    const land = place === 'field' ? this.settle(memory, map, place)?.land ?? null : null, afloat = place === 'field' && this.world.isWater(memory, map, map.heroX, map.heroY), of = land ? `${land.plan.key}${afloat ? ':sea' : ''}` : `${this.world.mapKey(memory, map)}:${map.heroX}:${map.heroY}`;
-    if (this.glade?.of === of) return this.glade.scene;
+    const spot = `${this.world.mapKey(memory, map)}:${map.heroX}:${map.heroY}`;
+    if (this.glade?.spot === spot) return this.glade.scene;
+    const land = place === 'field' ? this.settle(memory, map, place)?.land ?? null : null;
     if (place === 'field' && !(land instanceof Land)) return null;
-    const scene = land instanceof Land ? new Glade(land.plan, this.nature, afloat ? this.world.corner(memory, map, place).floor : null) : new Den(this.world.corner(memory, map, place));
+    const afloat = land !== null && this.world.isWater(memory, map, map.heroX, map.heroY), corner = this.world.corner(memory, map, place), high = this.mood?.summit === true;
+    const island = this.mood?.island, kind = afloat ? 'sea' : high ? 'summit' : island ? island === 'woods' ? 'lawn' : 'shore' : !land ? 'den' : corner.lawn > LUSH ? 'lawn' : corner.shore ? 'shore' : 'open', of = land instanceof Land && (kind === 'sea' || kind === 'lawn') ? `${land.plan.key}:${kind}` : spot;
+    if (this.glade?.of === of) { this.glade.spot = spot; return this.glade.scene; }
+    const plan = land instanceof Land ? land.plan : kind === 'lawn' ? this.world.blueprint(memory, map) : null, scene = kind === 'den' ? new Den(corner, this.mood) : new Glade(plan, this.nature, kind === 'sea' ? corner.floor : null, kind === 'sea' || kind === 'lawn' ? null : { kind, place: corner });
+    // A map drawn only for this battle has given all it has. A phone is slow to take that much picture memory back by itself.
+    if (plan && !(land instanceof Land)) for (const c of [plan.ground, plan.upright]) c.width = c.height = 1;
     this.glade?.scene.group.removeFromParent();
     this.glade?.scene.dispose();
-    this.glade = { of, scene };
+    this.glade = { of, spot, scene };
     this.arena.add(scene.group);
     return scene;
   }
@@ -244,6 +268,10 @@ export class Diorama {
     const own = this.lights[0] as { sun: DirectionalLight; sky: HemisphereLight };
     this.lantern.distance = 9;
     this.lantern.intensity = place === 'cave' ? 7 : air.lamp * 5;
+    this.lean(0);
+    if (this.mood) this.lantern.color.copy(mix(paint(255, 206, 140), paint(...this.mood.glow), this.mood.lean)); else this.lantern.color.copy(paint(255, 206, 140));
+    own.sun.intensity *= 1 - this.awe * 0.45;
+    own.sky.intensity *= 1 - this.awe * 0.35;
     if (place === 'cave') { own.sun.intensity *= 0.5; own.sky.intensity *= 0.72; }
     if (place === 'deep') { own.sky.color.lerp(paint(60, 150, 230), 0.7); own.sun.color.lerp(paint(110, 200, 255), 0.7); }
     if (!dark) return;
@@ -251,6 +279,17 @@ export class Diorama {
     own.sky.intensity *= 0.02;
     this.lantern.distance = dark * 1.7 + 1;
     this.lantern.intensity = 6 + dark * 4;
+  }
+
+  /** Lightning, lighting the whole place for a moment. */
+  private strike(which: 0 | 1, { flash }: Air): void { const own = this.lights[which]; if (own && flash) own.sky.intensity += flash * 2.6; }
+
+  /** Colours the light of a place that has a mood of its own. */
+  private lean(which: 0 | 1): void {
+    const { mood } = this, { sun, sky } = this.lights[which] as { sun: DirectionalLight; sky: HemisphereLight };
+    if (!mood) return;
+    sun.color.lerp(paint(...mood.tint), mood.lean * 0.7);
+    sky.color.lerp(paint(...mood.tint), mood.lean);
   }
 
   private draw(scene: Scene, camera: PerspectiveCamera, finish: Parameters<Finisher['render']>[3]): void {
@@ -319,10 +358,11 @@ export class Diorama {
     this.seen = key === this.coming ? this.seen + 1 : 1;
     this.coming = key;
     const was = this.land instanceof Land && place === 'field' ? this.ahead.shift(memory, Number(this.land.plan.key.split(':')[0])) : null;
-    if (this.seen >= STEADY) {
+    // Ash and floating logs change the map underfoot. Building waits until the hero stops, or every step would begin it again.
+    if (this.seen >= (was && !was.x && !was.z ? UNDERFOOT : STEADY)) {
       if (place === 'room') { const began = performance.now(), hall = new Hall(this.world.interior(memory, map)); this.report.built = performance.now() - began; if (hall.plan.key === key) return here(this.enter(hall)); hall.dispose(); }
       else {
-        if (this.job?.key !== key) { this.drop(); this.job = { key, work: this.raise(memory, map), spent: 0, live: true }; }
+        if (this.job?.key !== key) { this.drop(); this.job = { key, work: this.raise(memory, map), spent: 0, live: true }; this.worked = performance.now(); }
         // Nobody can see the old area through a door, so the new one may take big bites behind the dark. It still lets go in between, or a slow phone would stand still until it is done. Where pictures come seldom the bites are longer, so the building always gets half the time.
         const land = this.advance(was ? Math.min(16, HURRY * this.pace.room) : Math.max(UNSEEN, Math.min(MOST_UNSEEN, performance.now() - this.worked)));
         if (land?.plan.key === key) return here(this.enter(land));
@@ -345,14 +385,17 @@ export class Diorama {
       land.lighten();
       whole = true;
       return land;
-    } finally { if (!whole) land.dispose(); }
+    } finally { if (!whole) { land.dispose(); land.lighten(); land.plan.upright.width = land.plan.upright.height = 1; } }
   }
 
   /** Works on the area being built for a few thousandths of a second. */
   private advance(budget: number): Land | null {
+    this.building = this.job !== null;
     try { return this.work(budget); } finally { this.worked = performance.now(); }
   }
   private worked = 0;
+  /** True when the last picture also carried building work, which says nothing about how well this phone draws. */
+  private building = false;
 
   private work(budget: number): Land | null {
     const { job } = this, began = performance.now();
@@ -462,7 +505,9 @@ export class Diorama {
     const took = now - this.last;
     this.last = now;
     this.step = took > 250 ? 1 / 60 : Math.max(0, Math.min(0.1, took / 1000));
-    if (took <= 0 || took > 250) return;
+    const built = this.building;
+    this.building = false;
+    if (took <= 0 || took > 250 || built) return;
     this.pace.saw(took);
     this.report.frame = this.pace.frame;
     this.apply();

@@ -4,14 +4,14 @@ const MESSAGE = 0x67, SHOWN = 0x66, BUTTON = 0x6d, GO = 0x05, BLACKS_OUT = 0x082
 /** How long a swimmer lasts in calm water, in the game's own frames: half a minute. */
 export const BREATH = 1800;
 const ANSWER = [0x0d, 0x80] as const, LINE = 0xfe, STOP = 0xff;
-const pointer = (at: number): number[] => [at & 255, (at >> 8) & 255, (at >> 16) & 255, at >>> 24];
+export const pointer = (at: number): number[] => [at & 255, (at >> 8) & 255, (at >> 16) & 255, at >>> 24];
 
-function letters(text: string): number[] {
+export function letters(text: string): number[] {
   return [...[...text].map((c) => {
     const code = c.charCodeAt(0);
     if (c >= 'A' && c <= 'Z') return code - 65 + 0xbb;
     if (c >= 'a' && c <= 'z') return code - 97 + 0xd5;
-    return ({ '.': 0xad, '?': 0xac, '\n': LINE } as Record<string, number>)[c] ?? 0;
+    return ({ '.': 0xad, '?': 0xac, '!': 0xab, ',': 0xb8, "'": 0xb4, '\n': LINE, '\f': 0xfb } as Record<string, number>)[c] ?? 0;
   }), STOP];
 }
 

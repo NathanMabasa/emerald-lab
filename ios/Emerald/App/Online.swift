@@ -56,7 +56,7 @@ final class Online: NSObject, WKScriptMessageHandler {
     /// Apple ends the connection while the app sleeps.
     func wake() {
         if let match, match.players.isEmpty { drop() }
-        guard wanted, match == nil, GKLocalPlayer.local.isAuthenticated else { return }
+        guard wanted, match == nil else { return }
         // A search that slept with the app may never answer, so it is started afresh.
         search?.cancel()
         search = nil
@@ -98,10 +98,12 @@ final class Online: NSObject, WKScriptMessageHandler {
 
     /// Keeps asking until the other player is there too. Playing goes on meanwhile.
     private func look() {
-        guard wanted, match == nil, search == nil, GKLocalPlayer.local.isAuthenticated, !GKLocalPlayer.local.isMultiplayerGamingRestricted else { return }
+        guard wanted, match == nil, search == nil, !GKLocalPlayer.local.isMultiplayerGamingRestricted else { return }
         search = Task { [weak self] in
             var wait = 2.0, failed = 0
             while !Task.isCancelled {
+                // Game Center may still be signing back in after the app was away.
+                guard GKLocalPlayer.local.isAuthenticated else { try? await Task.sleep(for: .seconds(1)); continue }
                 let request = GKMatchRequest()
                 request.minPlayers = 2
                 request.maxPlayers = 2

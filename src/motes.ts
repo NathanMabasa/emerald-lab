@@ -8,7 +8,9 @@ const COUNT = [900, 420, 420, 70, 40, 60, 46, 70, 90] as const, WISPS = 9;
 const enum Kind { Rain, Flakes, Sand, Leaves, Fireflies, Dust, Glints, Bubbles, Splashes }
 
 export class Motes {
-  private readonly uniforms = { time: { value: 0 }, middle: { value: new Vector3() }, amount: { value: new Float32Array(COUNT.length) }, tall: { value: 1 }, grey: { value: 0 }, wind: { value: 0 } };
+  private readonly uniforms = { time: { value: 0 }, middle: { value: new Vector3() }, amount: { value: new Float32Array(COUNT.length) }, tall: { value: 1 }, grey: { value: 0 }, wind: { value: 0 }, glint: { value: new Vector3(0.8, 1.1, 1.8) }, rising: { value: 0 } };
+  /** The colour of what glitters in a place with a mood of its own. */
+  spark: { glow: readonly [number, number, number]; pool?: 'lava' | 'water' } | null = null;
   readonly points: Points;
   readonly wisps: Mesh;
 
@@ -20,7 +22,7 @@ export class Motes {
     g.setAttribute('kind', new BufferAttribute(Float32Array.from(kinds), 1));
     this.points = new Points(g, new ShaderMaterial({
       uniforms: this.uniforms, transparent: true, depthWrite: false, blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor, premultipliedAlpha: true,
-      vertexShader: `attribute float kind; uniform float time, tall, grey; uniform vec3 middle; uniform float amount[${COUNT.length}]; varying vec4 tint; varying float form, spin;
+      vertexShader: `attribute float kind; uniform float time, tall, grey, rising; uniform vec3 glint; uniform vec3 middle; uniform float amount[${COUNT.length}]; varying vec4 tint; varying float form, spin;
         void main() {
           int k = int(kind + 0.5); float own = fract(position.x * 91.7 + position.y * 37.3), strength = amount[k];
           vec3 box = k < 3 ? vec3(28.0, 11.0, 22.0) : k == 8 ? vec3(26.0, 0.0, 18.0) : vec3(24.0, 4.8, 16.0), p = position * box;
@@ -29,7 +31,7 @@ export class Motes {
           else if (k == 1) p += vec3(sin(time * 0.8 + own * 20.0) * 0.6 + time * 0.25, -mix(1.7, 0.95, grey) * time * (0.7 + own * 0.6), cos(time * 0.6 + own * 9.0) * 0.4);
           else if (k == 2) p += vec3(9.0 * time * (0.8 + own * 0.5), sin(time * 2.0 + own * 20.0) * 0.3, 1.2 * time);
           else if (k == 3) p += vec3(2.5 * time * (0.7 + own * 0.7), -0.38 * time + sin(time * 1.9 + own * 20.0) * 0.45, 0.6 * time + cos(time * 1.3 + own * 14.0) * 0.4);
-          else if (k == 6) p += vec3(sin(time * 0.2 + own * 30.0) * 0.4, -0.12 * time, 0.0);
+          else if (k == 6) p += vec3(sin(time * 0.2 + own * 30.0) * 0.4, mix(-0.12, 0.9 + own * 0.8, rising) * time, 0.0);
           else if (k == 7) p += vec3(sin(time * 1.6 + own * 30.0) * 0.25, 1.1 * time * (0.6 + own * 0.8), 0.0);
           else if (k == 8) p += vec3(floor(time * 1.7 + own) * 7.31, 0.0, floor(time * 1.7 + own) * 3.77);
           else p += vec3(sin(time * 0.4 + own * 30.0), sin(time * 0.7 + own * 11.0) * 0.4, cos(time * 0.33 + own * 17.0));
@@ -38,7 +40,7 @@ export class Motes {
           vec4 seen = viewMatrix * vec4(at, 1.0);
           float life = fract(time * 1.7 + own), pulse = k == 4 ? pow(max(0.0, sin(time * 1.6 * (0.6 + own) + own * 40.0)), 2.0) : k == 6 ? pow(max(0.0, sin(time * 0.9 + own * 50.0)), 6.0) : k == 8 ? 1.0 - life : 1.0;
           vec3 leaf = own < 0.4 ? vec3(0.3, 0.56, 0.1) : own < 0.7 ? vec3(0.62, 0.72, 0.16) : own < 0.88 ? vec3(0.85, 0.56, 0.12) : vec3(1.0, 0.72, 0.8);
-          vec4 c = k == 0 ? vec4(0.62, 0.74, 0.95, 0.34) : k == 1 ? vec4(mix(vec3(1.0), vec3(0.46, 0.44, 0.45), grey), 0.9) : k == 2 ? vec4(0.86, 0.68, 0.4, 0.55) : k == 3 ? vec4(leaf, 1.0) : k == 4 ? vec4(3.6, 4.4, 1.0, 0.0) * pulse : k == 5 ? vec4(0.9, 0.8, 0.55, 0.0) * 0.5 : k == 6 ? vec4(0.8, 1.1, 1.8, 0.0) * pulse : k == 7 ? vec4(0.5, 0.78, 0.95, 0.35) : vec4(0.75, 0.86, 1.0, 0.5) * pulse;
+          vec4 c = k == 0 ? vec4(0.62, 0.74, 0.95, 0.34) : k == 1 ? vec4(mix(vec3(1.0), vec3(0.46, 0.44, 0.45), grey), 0.9) : k == 2 ? vec4(0.86, 0.68, 0.4, 0.55) : k == 3 ? vec4(leaf, 1.0) : k == 4 ? vec4(3.6, 4.4, 1.0, 0.0) * pulse : k == 5 ? vec4(0.9, 0.8, 0.55, 0.0) * 0.5 : k == 6 ? vec4(glint, 0.0) * pulse : k == 7 ? vec4(0.5, 0.78, 0.95, 0.35) : vec4(0.75, 0.86, 1.0, 0.5) * pulse;
           float a = clamp(strength * 1.6 - own * 0.6, 0.0, 1.0);
           tint = vec4(c.rgb * (c.a == 0.0 ? a : c.a * a), c.a * a);
           form = kind; spin = time * (2.0 + own * 4.0) + own * 20.0; gl_Position = projectionMatrix * seen;
@@ -107,7 +109,10 @@ export class Motes {
     set(Kind.Leaves, out && leafy ? (0.45 + 0.55 * day) * (1 - air.sand) * (0.5 + air.calm * 0.5) : 0);
     set(Kind.Fireflies, out && leafy ? Math.max(0, air.lamp - 0.35) * 1.5 * air.calm : 0);
     set(Kind.Dust, out ? air.calm * day : place === 'room' ? 0.4 : 0);
-    set(Kind.Glints, place === 'cave' ? 1 : 0);
+    set(Kind.Glints, place === 'cave' || this.spark ? 1 : 0);
+    const [r, g, b] = this.spark?.glow ?? [88, 120, 200];
+    u.glint.value.set((r / 110) ** 1.6, (g / 110) ** 1.6, (b / 110) ** 1.6);
+    u.rising.value = this.spark?.pool === 'lava' ? 1 : 0;
     set(Kind.Bubbles, place === 'deep' ? 1 : 0);
     u.wind.value = out ? Math.min(1, 0.55 + air.rain * 0.3 + air.sand * 0.45) * (0.5 + day * 0.5) : 0;
     if (calmer) u.wind.value *= 0.5;

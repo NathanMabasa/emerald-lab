@@ -19,9 +19,9 @@ void main() {
   vec3 c = mix(texture(from, at).rgb, texture(soft, at).rgb, smoothstep(0.0, 0.7, blur));
   c = mix(c, texture(glow, at).rgb, smoothstep(0.7, 1.0, blur) * 0.6);
   if (d < 1.0) {
-    vec2 drift = spotted.xz * 0.11 + vec2(time * 0.035, time * 0.02);
+    vec2 drift = spotted.xz * 0.11 + vec2(time * 0.09, time * 0.05);
     c *= 1.0 - shade * smoothstep(0.42, 0.78, cloud(drift) * 0.7 + cloud(drift * 2.3) * 0.3);
-    float thick = 1.0 - exp(-max(0.0, far - air.x) * air.y * (1.0 + air.z * exp(-max(0.0, spotted.y) * 0.9)));
+    float thick = 1.0 - exp(-max(0.0, far - air.x) * air.y * (1.0 + air.z * exp(-max(0.0, spotted.y) * 0.4)));
     c = mix(c, mist, clamp(thick, 0.0, air.w));
   }
   vec3 halo = texture(glow, at).rgb;
@@ -41,6 +41,8 @@ void main() {
   c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
   ink = vec4(c + (spot(at * 917.0 + time) - 0.5) / 255.0, 1.0);
 }`;
+/** The game fades the colours a screen is sent, and this picture is still in real light. Without this the first step out of the dark looks a third lit. */
+const SCREEN = 2.2;
 const LEVELS = 4;
 
 export interface Finish { focus: number; clear: number; ease: number; blur: number; mist: Color; from: number; thick: number; low: number; most: number; bloom: number; shade: number; fade: number; time: number; rich: number; warm: number; lines: number }
@@ -104,7 +106,7 @@ export class Finisher {
       from = to.texture;
     }
     this.back.copy(camera.matrixWorld).multiply(camera.projectionMatrixInverse);
-    set(this.join, { from: this.picture.texture, depth: this.picture.depthTexture, soft: this.up[0]?.texture, glow: this.up[1]?.texture, mist: f.mist, time: f.time % 4096, rich: f.rich, warm: f.warm, bloom: f.bloom, shade: f.shade, fade: f.fade > 1 ? Math.max(0, 1 - (f.fade - 1) * 2) : f.fade, white: f.fade > 1 ? 1 : 0, ratio: this.picture.width / this.picture.height });
+    set(this.join, { from: this.picture.texture, depth: this.picture.depthTexture, soft: this.up[0]?.texture, glow: this.up[1]?.texture, mist: f.mist, time: f.time % 4096, rich: f.rich, warm: f.warm, bloom: f.bloom, shade: f.shade, fade: f.fade > 1 ? Math.max(0, 1 - (f.fade - 1) * 2) : f.fade ** SCREEN, white: f.fade > 1 ? 1 : 0, ratio: this.picture.width / this.picture.height });
     // Whole blocks of the screen's dots, so the scenery is as chunky as the Pokemon standing in it.
     const block = f.lines ? Math.max(1, Math.round(this.picture.height / f.lines)) : 1;
     (this.join.uniforms.grid?.value as Vector2).set(this.picture.width / block, this.picture.height / block);

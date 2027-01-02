@@ -204,6 +204,7 @@ body:not([data-sheet]) #options .done, [data-sheet] #options :is(.alone, .shared
 #bout .move { justify-items: start; padding: 0 0 0 16px; }
 /* Back is an arrow above the attacks, so they get the whole panel. */
 #bout .moves .back { position: absolute; right: var(--in); bottom: calc(100% + 6px); width: 64px; height: 44px; }
+#bout[data-fixed] .moves .back { display: none; }
 #bout .yesno { right: var(--in); bottom: calc(30% + 14px); grid-template-columns: 108px 108px; grid-auto-rows: 56px; gap: 10px; }
 #bout .none:is(button) { visibility: hidden; }
 #bout [data-spent] { opacity: 0.5; }

@@ -1,5 +1,5 @@
 /** What every redrawn menu shares: lifting the game's own text windows, and our slanted panels. */
-import { taps } from './taps';
+import { type Press, taps } from './taps.ts';
 
 export type BackgroundPixel = (bg: number, x: number, y: number) => number;
 type G = CanvasRenderingContext2D;
@@ -66,6 +66,10 @@ export function stage(g: G, colour: string, split: number, floor: number, now: n
   g.restore();
 }
 
+const COUNT = { x: 420, w: 92, h: 92, gap: 10 };
+const MARKS = { less: '......###......', more: '....#.###.#....', one: '.#.##..#..#.###', nought: '####.##.##.####', k: '#.##.###.#.##.#' };
+const PAIR_COLUMNS = 10, PAIR = { x: 620, y: 236, w: 316, h: 100, gap: 14 };
+
 export class Windows {
   /** Whether any of the game's windows were showing in the last picture. */
   open = false;
@@ -73,13 +77,14 @@ export class Windows {
 
   /** Whether a small window was open, and whether it held a list to pick from. */
   private box = false;
+  private boxTop = 0;
   private pointed = false;
   private careful = false;
   /** Whether the window in front holds a list to pick from. */
   get listing(): boolean { return this.pointed; }
 
   /** Lifts every window the game has open on one layer, keeping its words and giving them our frame. With `asks`, a small window without a list is a number to set, so the page behind it cannot be tapped. With `careful`, a tap on YES or NO points at it and a second tap chooses, for questions that cannot be taken back. */
-  draw(g: G, pixel: BackgroundPixel, bg: number, firstBank: number, asks = false, careful = false): void {
+  draw(g: G, pixel: BackgroundPixel, bg: number, firstBank: number, asks: boolean | 'number' = false, careful = false): void {
     this.careful = careful;
     const image = new ImageData(W, H), px = new Uint32Array(image.data.buffer), tiles = new Uint8Array(COLUMNS * ROWS);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -89,7 +94,7 @@ export class Windows {
       if (v !== 1) px[y * W + x] = letter(v);
     }
     this.panels(g, px, tiles, 1);
-    if (asks && this.box && !this.pointed) taps.front();
+    if (asks && this.box && !this.pointed) { taps.front(); if (asks === 'number') this.counter(g); }
   }
 
   /** The same for the map, where windows have the game's own frames around them. Whatever is not a window is kept as it is. */
@@ -176,6 +181,7 @@ export class Windows {
       for (let y = top; y <= bottom; y++) taken.fill(1, y * COLUMNS + left, y * COLUMNS + right + 1);
       if (menu && left >= MENU_LEFT && top < MENU_TOP) { for (let y = top * 8; y < (bottom + 1) * 8; y++) px.fill(0, y * W + left * 8, y * W + (right + 1) * 8); continue; }
       this.open = true;
+      if (bottom - top === 3 && right - left < PAIR_COLUMNS && this.pair(px, left * 8, top * 8, (right + 1) * 8, (bottom + 1) * 8)) { this.box = true; continue; }
       const speech = right - left >= SPEECH_COLUMNS, x = speech ? 24 : left * 32 - 20, y = top * 32 - 16, w = speech ? WIDE - 48 : (right - left + 1) * 32 + 40, h = (bottom - top + 1) * 32 + 32;
       g.fillStyle = 'rgba(9, 13, 24, 0.55)';
       g.fillRect(x + 6, y + 6, w, h);
@@ -183,17 +189,75 @@ export class Windows {
       g.fillRect(x, y, w, h);
       g.fillStyle = ACCENT;
       g.fillRect(x, y, w, 4);
-      if (speech) taps.add('words', x, y, w, h, 'A'); else this.box = true;
+      if (speech) taps.add('words', x, y, w, h, 'A'); else { this.box = true; this.boxTop = y; }
       this.pointer(g, px, left * 8, top * 8, (right + 1) * 8, (bottom + 1) * 8);
       boxes.push([x, y, w + 6, h + 6]);
     }
+    // While there is a choice to make, the question is only there to be read.
+    if (this.pointed) taps.drop('words');
     new Uint32Array(image.data.buffer).set(px);
     this.words.getContext('2d')?.putImageData(image, 0, 0);
     g.imageSmoothingEnabled = false;
     g.drawImage(this.words, 0, 0, WIDE, TALL);
+    for (const draw of this.pairs.splice(0)) draw(g);
     if (lit > 0.97) return;
     g.fillStyle = `rgba(0, 0, 0, ${1 - lit})`;
     for (const box of boxes) g.fillRect(...box);
+  }
+
+  /** Buttons for setting a number: ten less, one less, one more, ten more, and done. */
+  private counter(g: G): void {
+    const { x: from, w: broad, gap } = COUNT;
+    const button = (key: string, x: number, w: number, next: Press, marks: readonly string[], colour: string): void => {
+      const { h } = COUNT, y = this.boxTop - h - gap, high = y + (h - 30) / 2, wide = marks.length * 24 - 6;
+      g.fillStyle = 'rgba(9, 13, 24, 0.55)';
+      g.fillRect(x + 6, y + 6, w, h);
+      g.fillStyle = colour;
+      g.fillRect(x, y, w, h);
+      g.fillStyle = ACCENT;
+      g.fillRect(x, y, w, 4);
+      g.fillStyle = '#f2f6fa';
+      marks.forEach((rows, n) => [...rows].forEach((dot, i) => { if (dot === '#') g.fillRect(x + (w - wide) / 2 + n * 24 + (i % 3) * 6, high + Math.floor(i / 3) * 6, 6, 6); }));
+      taps.key(key, x, y, w, h, next);
+    };
+    ([['less 10', 'Left', [MARKS.less, MARKS.one, MARKS.nought]], ['less', 'Down', [MARKS.less]], ['more', 'Up', [MARKS.more]], ['more 10', 'Right', [MARKS.more, MARKS.one, MARKS.nought]]] as const)
+      .forEach(([key, next, marks], n) => button(key, from + n * (broad + gap), broad, next, marks, '#1a2338'));
+    button('done', from + 4 * (broad + gap), broad + 20, 'A', [MARKS.nought, MARKS.k], '#2c5c94');
+  }
+
+  private readonly pairs: ((g: G) => void)[] = [];
+  /** A question with two answers becomes two large buttons, easy to hit with a thumb. Returns false for a window that is not one. */
+  private pair(px: Uint32Array, left: number, top: number, right: number, bottom: number): boolean {
+    const arrow = this.arrow(px, left, top, right, bottom);
+    if (!arrow || (arrow.x - left) > ARROW_WIDE) return false;
+    const on = arrow.y - 4 - top >= LINE - 2 ? 1 : 0, first = arrow.y - 4 - on * LINE, answers: { x: number; w: number; dots: [number, number, number][] }[] = [];
+    for (const n of [0, 1]) {
+      const dots: [number, number, number][] = [];
+      for (let y = Math.max(top, first + n * LINE); y < Math.min(bottom, first + (n + 1) * LINE); y++) for (let x = left; x < right; x++) {
+        const c = px[y * W + x];
+        if (c && !(n === on && x < arrow.x + ARROW_WIDE - 1)) dots.push([x, y - first - n * LINE, c]);
+      }
+      if (!dots.length) return false;
+      const x = Math.min(...dots.map(([at]) => at));
+      answers.push({ x, w: Math.max(...dots.map(([at]) => at)) + 1 - x, dots });
+    }
+    for (let y = top; y < bottom; y++) px.fill(0, y * W + left, y * W + right);
+    const size = Math.min(5, Math.floor((PAIR.w - 40) / Math.max(...answers.map(({ w }) => w))));
+    this.pointed = true;
+    taps.front();
+    answers.forEach((_, n) => taps.line(`answer ${n}`, n, on, PAIR.x, PAIR.y + n * (PAIR.h + PAIR.gap), PAIR.w, PAIR.h, this.careful && n === 0));
+    this.pairs.push((g) => answers.forEach(({ x, w, dots }, n) => {
+      const by = PAIR.y + n * (PAIR.h + PAIR.gap), chosen = n === on;
+      g.fillStyle = 'rgba(9, 13, 24, 0.55)';
+      g.fillRect(PAIR.x + 6, by + 6, PAIR.w, PAIR.h);
+      g.fillStyle = chosen ? '#2c5c94' : '#1a2338';
+      g.fillRect(PAIR.x, by, PAIR.w, PAIR.h);
+      g.fillStyle = ACCENT;
+      g.fillRect(PAIR.x, by, chosen ? 10 : 4, PAIR.h);
+      const from = PAIR.x + Math.round((PAIR.w - w * size) / 2), high = by + Math.round((PAIR.h - LINE * size) / 2);
+      for (const [dx, dy, c] of dots) { g.fillStyle = `rgb(${c & 255}, ${(c >> 8) & 255}, ${(c >> 16) & 255})`; g.fillRect(from + (dx - x) * size, high + dy * size, size, size); }
+    }));
+    return true;
   }
 
   /** Every choice in the window can be tapped. Some windows set theirs out in columns, so a line is split wherever there is a wide gap. */
@@ -217,30 +281,39 @@ export class Windows {
       if (!starts.length) continue;
       const same = met.get(words) ?? 0, name = `${left} ${top} ${words} ${same}`, main = Math.max(0, starts.findIndex((x) => x >= arrow));
       met.set(words, same + 1);
+      // A line may have nothing under the arrow's own column. The arrow will not go there, so it has to cross over first.
+      const beyond = (starts[0] ?? 0) > arrow + ARROW_WIDE + GAP;
       starts.forEach((x, k) => {
-        const begin = k ? x - ARROW_WIDE : left - 5, end = (starts[k + 1] ?? right + 5 + ARROW_WIDE) - ARROW_WIDE, next = n ? n < 0 ? 'Up' : 'Down' : k === main ? 'A' : k < main ? 'Left' : 'Right';
+        const begin = k ? x - ARROW_WIDE : left - 5, end = (starts[k + 1] ?? right + 5 + ARROW_WIDE) - ARROW_WIDE, next = n ? beyond ? 'Right' : n < 0 ? 'Up' : 'Down' : k === main ? 'A' : k < main ? 'Left' : 'Right';
         // It may be a price and not a choice of its own. Then the arrow will not go there, and the line itself is meant.
         taps.add(`${name} ${k}`, begin * SCALE, y * SCALE - 4, (end - begin) * SCALE, LINE * SCALE, next, careful, k === main ? undefined : `${name} ${main}`);
       });
     }
   }
 
-  /** Lights up the choice the game's arrow is pointing at. The arrow is the only shape that loses a row at each end, column by column. */
-  private pointer(g: G, px: Uint32Array, left: number, top: number, right: number, bottom: number): void {
+  /** The game's arrow is the only shape that loses a row at each end, column by column. */
+  private arrow(px: Uint32Array, left: number, top: number, right: number, bottom: number): { x: number; y: number; tall: number } | null {
     const run = (x: number, y: number) => { let n = 0; while (y + n < bottom && px[(y + n) * W + x] === TEXT) n++; return n; };
     for (let y = top; y < bottom - ARROW_TALL; y++) for (let x = left; x < right - 4; x++) {
       const tall = run(x, y);
-      if (tall < ARROW_TALL || (y > top && px[(y - 1) * W + x] === TEXT) || run(x + 1, y + 1) !== tall - 2 || run(x + 2, y + 2) !== tall - 4) continue;
-      let end = right, gap = 0, seen = false;
-      for (let k = x + 6; k < right; k++) {
-        let any = false;
-        for (let dy = -2; dy < tall + 2; dy++) if (px[(y + dy) * W + k]) any = true;
-        if (any) { seen = true; gap = 0; } else if (seen && ++gap > 10) { end = k - 6; break; }
-      }
-      this.lines(px, x, y - 4, left, top, right, bottom);
-      g.fillStyle = 'rgba(74, 168, 255, 0.28)';
-      g.fillRect(x * SCALE - 12, (y + tall / 2 - 8) * SCALE, (end - x) * SCALE + 24, 16 * SCALE);
-      return;
+      if (tall >= ARROW_TALL && !(y > top && px[(y - 1) * W + x] === TEXT) && run(x + 1, y + 1) === tall - 2 && run(x + 2, y + 2) === tall - 4) return { x, y, tall };
     }
+    return null;
+  }
+
+  /** Lights up the choice the game's arrow is pointing at. */
+  private pointer(g: G, px: Uint32Array, left: number, top: number, right: number, bottom: number): void {
+    const at = this.arrow(px, left, top, right, bottom);
+    if (!at) return;
+    const { x, y, tall } = at;
+    let end = right, gap = 0, seen = false;
+    for (let k = x + 6; k < right; k++) {
+      let any = false;
+      for (let dy = -2; dy < tall + 2; dy++) if (px[(y + dy) * W + k]) any = true;
+      if (any) { seen = true; gap = 0; } else if (seen && ++gap > 10) { end = k - 6; break; }
+    }
+    this.lines(px, x, y - 4, left, top, right, bottom);
+    g.fillStyle = 'rgba(74, 168, 255, 0.28)';
+    g.fillRect(x * SCALE - 12, (y + tall / 2 - 8) * SCALE, (end - x) * SCALE + 24, 16 * SCALE);
   }
 }

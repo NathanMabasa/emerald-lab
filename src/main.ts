@@ -3,15 +3,18 @@ import './style.css';
 import type mGBA from '@thenick775/mgba-wasm';
 import type { mGBAEmulator } from '@thenick775/mgba-wasm';
 import { Black } from './black';
-import { Bout, type Reply } from './bout';
+import { PLACES, Bout, type Reply } from './bout';
 import { DepthView } from './depth';
 import { Online } from './online';
 import { letter } from './letters';
+import { moodAt } from './moments';
 import { PauseMenu } from './menu';
+import { buzz } from './buzz';
 import { careful, when } from './settings';
 import { Steady } from './steady';
 import { type Look, loadLook, saveLook, supportsHero } from './hero';
 import { Loading } from './loading';
+import { SHARED_ZONE, sharedTime } from './ride';
 import { identify, readRom } from './rom';
 import { claimTab, lastGame, shelve } from './shelf';
 import { type Press, taps } from './taps';
@@ -55,9 +58,8 @@ const PAD: readonly (readonly [number, Button])[] = [
 ];
 
 // The view looks for the game twice, because its memory can still move while a save opens. The cover stays up for both.
-const LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200, BUILT_BY = 30_000, AFTER_SAVE_MS = 1500, JOIN_MS = 60_000, ENTER_MS = 60_000, PLACED_MS = 400, SETTLE_MS = 6000, MOST_TRIES = 4, ALIVE_BEATS = 4, QUIT_MS = 3000, SURE_MS = 20_000;
+const SOON = 15_000, HUNG_MS = 6000, STILL_MS = 1000, UNSEEN_MS = 30_000, PROVEN_BEATS = 60, CALM_BEATS = 600, MOST_REVIVES = 2, LOOK_AGAIN = 1500, SETTLED = LOOK_AGAIN + 200, BUILT_BY = 30_000, AFTER_SAVE_MS = 1500, JOIN_MS = 60_000, ENTER_MS = 60_000, PLACED_MS = 400, SETTLE_MS = 6000, MOST_TRIES = 4, ALIVE_BEATS = 4, QUIT_MS = 3000, SURE_MS = 20_000;
 /** Online runs on South African time for everyone, wherever they are. It is two hours ahead of UTC all year. */
-const SHARED_ZONE = 2;
 /** How much faster the game runs while it is only getting somewhere behind the loading screen. */
 const HURRY = 8, NORMAL = 1;
 
@@ -95,23 +97,26 @@ async function persist(m: mGBAEmulator): Promise<void> {
 
 /** In the app these files are the only lasting copy, so the player has to know when one is not written. */
 let failing = false;
-async function store(name: string, data: Uint8Array | string): Promise<void> {
+async function store(name: string, data: Uint8Array | string): Promise<boolean> {
   let kept = await keep(name, data);
-  if (!app) return;
+  if (!app) return kept;
   if (!kept) { await new Promise((next) => setTimeout(next, 1500)); kept = await keep(name, data); }
-  if (kept !== failing) return;
+  if (kept !== failing) return kept;
   failing = !kept;
   say(kept ? 'Saving works again.' : 'Your progress is not being saved. Close the app and open it again.', !kept);
+  return kept;
 }
 
 async function storePlace(m: mGBAEmulator): Promise<void> {
   const auto = m.getAutoSaveState(), name = auto?.autoSaveStateName.split('/').pop();
-  if (auto && name) await store(name, auto.data);
+  if (!auto || !name) return;
+  newest = { name, data: new Uint8Array(auto.data), beats };
+  await store(name, newest.data);
 }
 
 /** Keeps this exact spot now. The emulator only announces the ones it takes on its own, so this one is stored here. */
 async function holdPlace(m: mGBAEmulator): Promise<boolean> {
-  if (!m.forceAutoSaveState()) return false;
+  if (!lively() || !m.forceAutoSaveState()) return false;
   await storePlace(m);
   return true;
 }
@@ -122,6 +127,8 @@ function listen(m: mGBAEmulator): void {
     saveDataUpdatedCallback: () => {
       unsaved = false;
       savedAt = performance.now();
+      // Opening a place can report this too, and nobody saves that soon after.
+      if (savedAt - resumedAt > SETTLED) outdate();
       clearTimeout(syncTimer);
       syncTimer = window.setTimeout(() => {
         void persist(m);
@@ -130,9 +137,9 @@ function listen(m: mGBAEmulator): void {
       }, 400);
     },
     autoSaveStateCapturedCallback: () => {
-      void storePlace(m);
+      if (!reviving && lively()) void storePlace(m);
     },
-    coreCrashedCallback: () => say('The game crashed. Load a save state or open the ROM again.', true),
+    coreCrashedCallback: () => revive(),
   });
 }
 
@@ -209,12 +216,19 @@ function tap(b: Button, then?: () => void, quick = false): void {
   setTimeout(() => { gba?.buttonUnpress(b); setTimeout(() => { tapping = false; then?.(); const next = early; early = null; next?.(); }, quick ? 40 : 90); }, quick ? 45 : 70);
 }
 
+/** Moves the game's own pointer round the battle until it is on the one tapped, then lets the move go. */
+function take(who: number, tries = 4): void {
+  if (camera.target === who) tap('A'); else if (tries) tap('Right', () => requestAnimationFrame(() => { if (camera.turn()?.ask === 'target') take(who, tries - 1); }));
+}
+
 const bout = new Bout($('bout'), answer);
 function answer({ button, cursor, up }: Reply): void {
   if (loading.up || page.sheet) return;
+  if (camera.entering) { camera.skipEntrance(); return; }
   const asked = page.bout;
   // Held only for the same question, so a quick tap through the text can never choose a move.
   if (tapping) { early = () => { if (page.bout === asked && camera.turn()?.ask === asked) answer({ button, cursor, up }); }; return; }
+  if (asked === 'target' && cursor !== undefined) { take(PLACES[cursor] ?? 1); return; }
   if (cursor !== undefined) camera.point(cursor);
   if (up) tap('Up', () => { if (camera.turn()?.ask === 'yesno') tap('A'); }); else tap(button);
 }
@@ -241,21 +255,109 @@ function stopKeeping(): void {
   keeping = false;
   gba?.setCoreSettings({ autoSaveStateEnable: false });
 }
+const WHY = 'stopped', BROKEN = 'broken', REVIVES = 'revives';
+/** The kept place that stops the game and has no good one before it. CONTINUE offers the save from the START menu instead, if there is one. */
+let broken = sessionStorage.getItem(BROKEN), reviving = false, resumedAt = -Infinity;
+type Place = { name: string; data: Uint8Array; beats: number };
+/** The newest place, and the newest one the game is known to have run on from. Only the second may ever replace a place. */
+let newest: Place | null = null, good: Place | null = null;
+const lastOf = (name: string): string => name.replace('_auto.ss', '_last.ss'), outdated = (name: string): string => `outdated-${name}`;
+/** A save from the START menu is newer than every place before it, and going back to one of those would lose it. */
+function outdate(): void {
+  newest = good = proving = null;
+  const name = gba?.getAutoSaveState()?.autoSaveStateName.split('/').pop();
+  if (name) localStorage.setItem(outdated(name), '1');
+}
+async function keepLast(name: string, data: Uint8Array): Promise<void> { if (await keep(lastOf(name), data)) localStorage.removeItem(outdated(name)); }
+/** The game ran on from this place, so CONTINUE may open it. */
+function trust(place: Place): void {
+  good = place;
+  if (broken === place.name) { broken = null; sessionStorage.removeItem(BROKEN); }
+  if (localStorage.getItem(outdated(place.name))) void keepLast(place.name, place.data);
+}
+/**
+ * The game has stopped for good. A stopped game reports it thousands of times a second and must not be kept as the
+ * player's place, so it is reloaded at once. If the place CONTINUE opened did it, the last one known to run takes its turn.
+ */
+function revive(blame = performance.now() - resumedAt < SOON): void {
+  if (reviving || !gba) return;
+  reviving = true;
+  running = false;
+  const m = gba, back = good;
+  // The emulator waits for this to return, so nothing here may ask anything of it yet, or both would wait for ever.
+  setTimeout(() => void (async () => {
+    m.quickReload();
+    stopKeeping();
+    let why = 'The game stopped and was started again. Choose CONTINUE to go on.';
+    if (back) await putPlace(m, back.name, back.data); else if (blame) why = await stepBack(m);
+    sessionStorage.setItem(WHY, why);
+    sessionStorage.setItem(REVIVES, String(Number(sessionStorage.getItem(REVIVES)) + 1));
+    // An emulator that has crashed locks the page when it is given a game again, so everything starts afresh.
+    location.reload();
+  })().catch(report));
+}
+let beat: number | null = null, beatAt = 0, looked = 0, beats = 0, blind = 0;
+/** False once the game's clock has stood still for a moment. What is on screen then may be a game that has hung. */
+const lively = (): boolean => performance.now() - beatAt < STILL_MS;
+/** A game can also hang without a word. Its own clock tells: once it has run in a story, it never stands still this long. */
+function watchBeat(now: number): void {
+  const gap = now - looked, next = camera.beat;
+  looked = now;
+  if (!running || !emerald || paused || waiting || reviving || gap > 1000 || next === null || camera.opening && next !== -1) {
+    beatAt = now;
+    if (!running || camera.opening) { beats = 0; newest = null; }
+    return;
+  }
+  // A dark scene can hide the game from us for a while, which says nothing about whether it runs. Only a place that never shows itself is given up.
+  if (next === -1) {
+    beatAt = now;
+    if (!beats && resumedAt > 0 && (blind += gap) > UNSEEN_MS) revive(true);
+    return;
+  }
+  blind = 0;
+  if (next !== beat) {
+    beat = next;
+    beatAt = now;
+    beats++;
+    if (newest && beats - newest.beats > PROVEN_BEATS) { trust(newest); newest = null; }
+    if (beats === CALM_BEATS) sessionStorage.removeItem(REVIVES);
+    return;
+  }
+  if ((beats > 30 || now - resumedAt < SOON) && now - beatAt > HUNG_MS) revive();
+}
+async function putPlace(m: mGBAEmulator, name: string, data: Uint8Array): Promise<boolean> {
+  if (!await store(name, data)) return false;
+  m.FS.writeFile(`${m.filePaths().autosave}/${name}`, data);
+  return true;
+}
+/** Puts the last place known to run where CONTINUE looks. Nothing is replaced or hidden until the one that would not open is kept beside it. */
+async function stepBack(m: mGBAEmulator): Promise<string> {
+  const same = 'That spot could not be opened. Nothing was changed. Choose CONTINUE to try again.';
+  const place = m.getAutoSaveState(), name = place?.autoSaveStateName.split('/').pop();
+  if (!place || !name || !await keep(name.replace('_auto.ss', '_lost.ss'), new Uint8Array(place.data))) return same;
+  const last = localStorage.getItem(outdated(name)) ? null : await recall(lastOf(name)), data = last ? new Uint8Array(await last.arrayBuffer()) : null;
+  if (data && !equal(data, place.data)) return await putPlace(m, name, data) ? 'That spot could not be opened. CONTINUE now goes to the one before it.' : same;
+  sessionStorage.setItem(BROKEN, name);
+  return 'That spot could not be opened. CONTINUE now uses your last save from the START menu, if you have one.';
+}
+const equal = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 function keepPlace(): void {
   if (!gba || !running || !cartridge) return;
   if (keeping && (camera.opening || unsaved)) stopKeeping();
   if (unsaved || (world === 'online' && !mayKeep) || !camera.travelling || camera.starter.open || camera.arriving && world === 'online') return;
   if (!keeping) { keeping = true; gba.setCoreSettings({ autoSaveStateEnable: true }); }
   // CONTINUE opens this place, so it must never be older than the player's own save.
-  if (savedAt && performance.now() - savedAt > AFTER_SAVE_MS) { savedAt = 0; void holdPlace(gba); }
+  if (savedAt && lively() && performance.now() - savedAt > AFTER_SAVE_MS) { savedAt = 0; void holdPlace(gba); }
 }
 
+const isBroken = (path: string): boolean => broken !== null && path.endsWith(`/${broken}`);
 /** Adds ONLINE to the game's start menu, and lets CONTINUE go back to the exact spot. */
 function askStart(): void {
   const { start: menu } = camera, now = running && emerald && world === 'alone' ? camera.menu() : null;
   if (menu.open !== (now !== null)) {
     letGo();
-    if (now) menu.begin(now, gba?.getAutoSaveState() != null); else menu.end();
+    const place = now ? gba?.getAutoSaveState() : null;
+    if (now) menu.begin(now, place != null && !(now.kind && isBroken(place.autoSaveStateName))); else menu.end();
     applyInput();
   }
   const { choice } = menu;
@@ -264,7 +366,11 @@ function askStart(): void {
   if (choice === 'settings') { menu.choice = null; letGo(); options('title'); return; }
   if (choice === 'back') { tap('B'); return; }
   if (choice === 'resume') {
-    if (gba?.loadAutoSaveState()) { unsaved = false; return; }
+    // The story opens behind the scenery, and only shows once the land around the hero stands.
+    loading.show(cartridge, trip);
+    loading.step('Opening your story', 0.6);
+    if (gba?.loadAutoSaveState()) { unsaved = opened = false; startedAt = resumedAt = performance.now(); blind = 0; sessionStorage.removeItem(REVIVES); prove(gba); return; }
+    loading.gone();
     if (now.kind) { menu.choice = 0; return; }
     menu.choice = null;
     say('That place could not be opened. Try a save in Settings.', true);
@@ -301,7 +407,7 @@ function goOnline(): void {
   if (!cartridge || joining) return;
   joining = true;
   say('');
-  loading.show(cartridge, trip);
+  loading.show(cartridge, trip, 'ONLINE');
   loading.step('Signing in to Game Center', 0.35);
   joinTimer = window.setTimeout(() => { leaveOnline(); say('Game Center did not answer. Check your internet and try again.'); }, JOIN_MS);
   // Signing in to Apple can take a while, and that is the player's time.
@@ -315,6 +421,9 @@ function goOnline(): void {
   });
 }
 
+/** The hero is on the map, but the land around them is still being built. */
+const unbuilt = (): boolean => camera.travelling && camera.diorama?.ready === true && camera.diorama.waiting;
+
 /** Opens the online story behind the loading screen: at the player's last place, or through a new game's first questions. */
 function enter(now: number): void {
   const frame = Math.min(100, now - enterSeen);
@@ -325,8 +434,8 @@ function enter(now: number): void {
   if (waited > ENTER_MS) { goBack('The online story took too long to open. Nothing was changed. Try again.'); return; }
   if (entering === 'back') {
     if (!camera.callback || rescue === 'fetching') return;
-    if (!placedAt && gba.loadAutoSaveState()) { placedAt = now; return; }
-    if (placedAt && !camera.opening) { if (now - placedAt > PLACED_MS) { mayKeep = true; if (!rescue) prove(gba); arrive(); } return; }
+    if (!placedAt && gba.loadAutoSaveState()) { placedAt = resumedAt = now; blind = 0; return; }
+    if (placedAt && !camera.opening) { if (now - placedAt > PLACED_MS && !(unbuilt() && now - placedAt < BUILT_BY)) { mayKeep = true; if (!rescue) prove(gba); arrive(); } return; }
     if (placedAt && now - placedAt <= AFTER_SAVE_MS) return;
     if (!rescue) { rescue = 'fetching'; void fetchLast(gba); return; }
     putBack?.();
@@ -364,18 +473,21 @@ async function fetchLast(m: mGBAEmulator): Promise<void> {
 
 function prove(m: mGBAEmulator): void {
   const place = m.getAutoSaveState(), name = place?.autoSaveStateName.split('/').pop();
-  if (place && name) proving = { name: name.replace('_auto.ss', '_last.ss'), data: new Uint8Array(place.data), clock: camera.clock, beats: 0 };
+  if (place && name) proving = { name, data: new Uint8Array(place.data), clock: camera.clock, beats: 0 };
 }
 
 /** Copies the place this visit opened, once the game's own clock shows that it really runs. */
 function proveOpened(): void {
-  if (!proving || !home || !camera.travelling) return;
+  if (!proving || (world === 'online' && !home) || !camera.travelling) return;
   const { clock } = camera;
   if (clock === proving.clock) return;
   proving.clock = clock;
   if (++proving.beats < ALIVE_BEATS) return;
-  void keep(proving.name, proving.data);
+  const { name, data } = proving;
   proving = null;
+  resumedAt = -Infinity;
+  void keepLast(name, data);
+  trust({ name, data, beats });
 }
 
 /** Leaves online for the title screen, with the online story as it was last kept. */
@@ -436,8 +548,6 @@ function askStarter(): void {
   page.choosing = 'false';
   applyInput();
 }
-
-function sharedTime(): string { return new Date(Date.now() + SHARED_ZONE * 3_600_000).toISOString().slice(11, 16); }
 
 /** Whether CONTINUE would bring the player back to this spot. */
 function safe(): boolean { return !unsaved && (keeping || !camera.travelling); }
@@ -533,6 +643,12 @@ const open = (file: File) => once(async () => {
 });
 
 async function carryOn(): Promise<void> {
+  if (Number(sessionStorage.getItem(REVIVES)) > MOST_REVIVES) {
+    sessionStorage.removeItem(REVIVES);
+    loading.gone();
+    say('The game keeps stopping. Nothing was deleted. Close this and open it again to try once more.', true);
+    return;
+  }
   if (app) {
     loading.step('Reading your game', 0.1);
     // The app sees this too, and opens the game again from its own server.
@@ -553,7 +669,7 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean, where: typeo
   const away = where === 'online';
   loading.step(away ? 'Opening your story' : 'Starting up', 0.3);
   cartridge = supportsHero(rom) ? rom : null;
-  loading.show(away ? cartridge : null, trip);
+  loading.show(away ? cartridge : null, trip, 'ONLINE');
   entering = null;
   if (!away) leaveOnline();
   // The game before this one keeps going until the new one loads, and must not be saved over the player's place.
@@ -576,7 +692,7 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean, where: typeo
   if (emerald && !lettered) { lettered = true; letter($('sheet'), rom); letter($('options'), rom); letter($('bout'), rom); letter($('menu'), rom); }
   const own = `${info.code || 'GAME'}-${info.sha1.slice(0, 8)}`, name = `${own}${away ? '-online' : ''}.gba`, other = `${own}${away ? '' : '-online'}.gba`;
   await new Promise<void>((done) => { m.uploadRom(new File([rom], name), done); });
-  const { gamePath, savePath, autosave } = m.filePaths(), found = resume && !cartridge && m.FS.analyzePath(`${autosave}/${name.replace('.gba', '_auto.ss')}`).exists;
+  const { gamePath, savePath, autosave } = m.filePaths(), found = resume && !cartridge && !sessionStorage.getItem(WHY) && m.FS.analyzePath(`${autosave}/${name.replace('.gba', '_auto.ss')}`).exists;
   // Emerald opens on its title, where CONTINUE brings the place back.
   m.setCoreSettings({ restoreAutoSaveStateOnLoad: found, autoSaveStateEnable: !cartridge });
   const sharedSave = info.code === 'BPEE' && !info.label.endsWith('unmodified') ? `${savePath}/emerald-${away ? 'online' : 'modded'}.sav` : undefined;
@@ -589,9 +705,12 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean, where: typeo
   opened = cartridge !== null && !away;
   unsaved = false;
   savedAt = 0;
+  newest = good = null;
+  resumedAt = -Infinity;
   running = true;
   startedAt = lostAt = performance.now();
-  if (away) { entering = m.getAutoSaveState() ? 'back' : 'new'; enterSeen = performance.now(); waited = placedAt = 0; mayKeep = entering === 'new'; lost = home = false; rescue = putBack = proving = null; }
+  proving = null;
+  if (away) { const place = m.getAutoSaveState(), bad = place !== null && isBroken(place.autoSaveStateName); entering = place && !bad ? 'back' : 'new'; enterSeen = performance.now(); waited = placedAt = 0; mayKeep = entering === 'new'; lost = bad; home = false; rescue = putBack = proving = null; }
   if (!away) loading.step('Entering the world', 0.9);
   page.playing = 'true';
   options(null);
@@ -604,7 +723,7 @@ async function start(rom: Uint8Array<ArrayBuffer>, resume: boolean, where: typeo
   showSlots();
   $('details').textContent = `${info.label}. Code ${info.code}, revision ${info.revision}, SHA-1 ${info.sha1}${info.headerOk ? '' : ', header checksum is wrong'}`;
   if (missing) say('The new artwork could not be opened, so you have the original look for now. Close the app and open it again.', true);
-  else if (!away) say(found ? 'Playing from where you left off' : 'Playing');
+  else if (!away) { say(sessionStorage.getItem(WHY) ?? (found ? 'Playing from where you left off' : 'Playing')); sessionStorage.removeItem(WHY); }
   canvas.focus();
 }
 
@@ -707,31 +826,58 @@ $('download').addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 const asked = () => { const { chooser, start: menu, starter } = camera; return chooser.open ? chooser : starter.open ? starter : menu.open ? menu : null; };
-const WAYS: readonly Press[] = ['Up', 'Down', 'Left', 'Right'], DRAG = 34, LINGER = 260, MOST_STEPS = 120, LANDS = 24;
+const WAYS: readonly Press[] = ['Up', 'Down', 'Left', 'Right'], DRAG = 34, LIFT = 16, LINGER = 260, MOST_STEPS = 120;
+/** How long the game may take to show that a press has moved its cursor. In real time, since screens refresh at different speeds. */
+const LANDS_MS = 420;
 /** Only the latest tap is followed. */
-let aim = 0;
-/** Presses the game's own cursor along to whatever was tapped, then chooses it. It waits to see each press land, so it can never run past or choose the wrong line. */
-function reach(key: string, steps = 0, stuck = 0, mine = ++aim): void {
-  if (mine !== aim) return;
+let aim = 0, choseAt = 0;
+const AGAIN = 260;
+const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
+/** Presses the game's own cursor along to whatever was tapped, then chooses it. It waits to see each press land, so it can never run past or choose the wrong line. `done` hears whether it was chosen. */
+function reach(key: string, done?: (chosen: boolean) => void, steps = 0, stuck = 0, mine = ++aim): void {
+  const end = (chosen: boolean) => done?.(chosen);
+  if (mine !== aim) { end(false); return; }
+  // A second tap while the cursor is still moving replaces the first. It has to wait for that press to finish, or both would be lost.
+  if (tapping || camera.stale) { if (key === 'words' || performance.now() - choseAt < AGAIN) end(false); else requestAnimationFrame(() => reach(key, done, steps, stuck, mine)); return; }
   const spot = taps.find(key), { mark } = taps;
-  if (!spot || loading.up || steps > MOST_STEPS) return;
-  if (spot.careful && steps && spot.next === 'A') return;
-  if (!WAYS.includes(spot.next)) { tap(spot.next); return; }
-  if (stuck && spot.or) { reach(spot.or, 0, 0, mine); return; }
+  if (!spot || loading.up || steps > MOST_STEPS) { end(false); return; }
+  if (spot.careful && steps && spot.next === 'A') { end(false); return; }
+  if (spot.once) { tap(spot.next, () => end(true), true); return; }
+  if (!WAYS.includes(spot.next)) { choseAt = performance.now(); tap(spot.next, () => end(true)); return; }
+  if (stuck && spot.or) { reach(spot.or, done, 0, 0, mine); return; }
   // A game that will not move its cursor may be showing words first. Without words, choosing now would choose the wrong line.
-  if (stuck > 1) { if (taps.find('words')) tap('A'); return; }
-  const landed = (waited: number): void => {
+  if (stuck > 1) { if (taps.find('words')) tap('A'); else if (camera.onBag) tap('B'); end(false); return; }
+  const landed = (since: number): void => {
     const moved = taps.mark !== mark;
-    if ((!moved || taps.settling) && waited < LANDS) requestAnimationFrame(() => landed(waited + 1)); else reach(key, steps + 1, moved ? 0 : stuck + 1, mine);
+    if ((!moved || taps.settling) && performance.now() - since < LANDS_MS) requestAnimationFrame(() => landed(since)); else reach(key, done, steps + 1, moved ? 0 : stuck + 1, mine);
   };
-  tap(spot.next, () => requestAnimationFrame(() => landed(0)), true);
+  const member = camera.onTeam && /^member (\d)$/.exec(key);
+  if (member && !camera.teamReady) { if (taps.find('words')) tap('A'); end(false); return; }
+  if (member) { camera.pointMember(Number(member[1])); requestAnimationFrame((now) => landed(now)); } else tap(spot.next, () => requestAnimationFrame((now) => landed(now)), true);
 }
-let finger: { id: number; x: number; y: number; moved: boolean; timer: number } | null = null;
+const reached = (key: string) => new Promise<boolean>((done) => reach(key, done));
+async function until(ready: () => boolean, most = 1500): Promise<boolean> {
+  for (const start = performance.now(); performance.now() - start < most; await frame()) if (ready()) return true;
+  return false;
+}
+/** Two of the team change places, the way the game does it: choose one, choose to move them, choose where. */
+async function trade(from: string, to: string): Promise<void> {
+  if (!(await reached(from)) || !(await until(() => taps.covered && camera.switchLine >= 0))) return;
+  const line = taps.lines[camera.switchLine];
+  if (line && (await reached(line)) && (await until(() => camera.teamMoving && camera.teamReady && !taps.covered))) await reached(to);
+}
+/** A tap outside an open list closes it. If it was on another of the team, that one is chosen next. */
+async function aside(x: number, y: number): Promise<void> {
+  const next = taps.under(x, y)?.key;
+  tap('B');
+  if (camera.onTeam && next?.startsWith('member ') && (await until(() => camera.teamReady && !taps.covered && taps.find(next) !== undefined))) reach(next);
+}
+let finger: { id: number; x: number; y: number; moved: boolean; timer: number; on: string | undefined } | null = null;
 const spotOf = (e: PointerEvent): [number, number] => { const shown = view.hidden ? canvas : view, box = shown.getBoundingClientRect(), shape = shown.width / shown.height, w = Math.min(box.width, box.height * shape), h = w / shape; return [(e.clientX - box.left - (box.width - w) / 2) / w, (e.clientY - box.top - (box.height - h) / 2) / h]; };
 function endFinger(): void {
   if (!finger) return;
   clearTimeout(finger.timer);
-  finger = null;
+  finger = taps.held = null;
   if (resting) { resting = false; applyInput(); }
 }
 $('stage').addEventListener('pointerdown', (e) => {
@@ -741,12 +887,20 @@ $('stage').addEventListener('pointerdown', (e) => {
   // A page played with the buttons can still have one of its own to tap.
   const [x, y] = spotOf(e), [px, py] = camera.dot(x, y), button = camera.bare && taps.at(px + taps.from, py) !== undefined;
   if ((page.explore && !button) || (page.bout && page.bout !== 'pad') || finger || !emerald) return;
-  finger = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, timer: window.setTimeout(() => { if (finger && !finger.moved && !taps.choosing) { resting = true; applyInput(); } }, LINGER) };
+  finger = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, on: camera.stale ? undefined : taps.near(px + taps.from, py)?.key, timer: window.setTimeout(() => { if (finger && !finger.moved && !taps.choosing) { resting = true; applyInput(); } }, LINGER) };
 });
 addEventListener('pointermove', (e) => {
   if (!finger || finger.id !== e.pointerId || resting) return;
   const dx = e.clientX - finger.x, dy = e.clientY - finger.y, across = Math.abs(dx) > Math.abs(dy);
+  if (taps.held || (camera.teamLoose && finger.on?.startsWith('member ') && Math.hypot(dx, dy) > LIFT)) {
+    const [x, y] = camera.dot(...spotOf(e));
+    if (!taps.held) buzz('light');
+    taps.held = { key: finger.on ?? '', x: x + taps.from, y };
+    return;
+  }
   if (Math.max(Math.abs(dx), Math.abs(dy)) < DRAG) return;
+  // The team and a short list stay where they are, so a finger that slides a little still means what it touched.
+  if (camera.onTeam || (taps.covered && taps.choosing)) return;
   Object.assign(finger, { x: e.clientX, y: e.clientY, moved: true });
   // A list follows the finger, as lists do. Anything else moves the way the finger goes.
   const ahead = (across ? dx : dy) > 0 !== taps.choosing;
@@ -754,11 +908,13 @@ addEventListener('pointermove', (e) => {
 });
 addEventListener('pointerup', (e) => {
   if (finger?.id !== e.pointerId) return;
-  const chose = !finger.moved && !resting;
+  const chose = !finger.moved && !resting, { on } = finger, { held } = taps, [x, y] = camera.dot(...spotOf(e)), to = taps.near(x + taps.from, y)?.key;
   endFinger();
-  if (!chose || camera.stale) return;
-  const [x, y] = spotOf(e), [px, py] = camera.dot(x, y), spot = taps.at(px + taps.from, py);
-  if (spot) reach(spot.key); else if (!taps.choosing) tap('A');
+  if (held) { if (to?.startsWith('member ') && to !== held.key) void trade(held.key, to); return; }
+  if (!chose) return;
+  // Between two pages the last picture stays up for a moment. The tap waits for the next one instead of being lost.
+  if (camera.stale) { if (on) void until(() => !camera.stale, 600).then((ready) => { if (ready && taps.find(on)) reach(on); }); return; }
+  if (on && on === to) reach(on); else if (to) reach(to); else if (taps.covered) void aside(x + taps.from, y); else if (!taps.choosing) tap('A');
 });
 addEventListener('pointercancel', (e) => { if (finger?.id === e.pointerId) endFinger(); });
 $('back').addEventListener('click', () => tap('B'));
@@ -826,6 +982,7 @@ document.addEventListener('visibilitychange', () => {
   touch.clear();
   // Closing the game must bring the player back to this very spot, not one from ten seconds ago.
   if (keeping && gba) void holdPlace(gba);
+  if (good) void keepLast(good.name, good.data);
 });
 $('loading').addEventListener('click', () => { if (joining) leaveOnline(); else if (entering && !opening) { entering = null; void restart?.().catch(report); } });
 $('full').hidden = !document.fullscreenEnabled;
@@ -909,7 +1066,7 @@ let lostAt = 0, found = true, startedAt = Infinity;
 function drawView(): void {
   requestAnimationFrame(drawView);
   const at = performance.now(), { fps, step } = comfort.effort(window.emeraldPhone, paused || waiting, at);
-  const calm = running && !paused && calmness.rests({ ...camera.stance, asks: page.bout === 'action' || page.bout === 'moves' || page.bout === 'yesno', pressing: tapping || finger !== null || down.size > 0 }, at);
+  const calm = running && !paused && calmness.rests({ ...camera.stance, asks: page.bout === 'action' || page.bout === 'moves' || page.bout === 'safari' || page.bout === 'target' || page.bout === 'yesno', pressing: tapping || finger !== null || down.size > 0 }, at);
   const rate = calm ? Math.min(fps, CALM_FPS) : fps;
   if (!comfort.due(rate, at)) return;
   camera.diorama?.ease(rate, step, calm);
@@ -923,10 +1080,12 @@ function drawView(): void {
   if (searching && found) lostAt = performance.now();
   found = !searching;
   if (running) $('stage').dataset.finding = String(searching && !opened && performance.now() - lostAt < (emerald ? 60_000 : 8000));
-  const building = camera.travelling && camera.diorama?.ready === true && camera.diorama.waiting && performance.now() - startedAt < BUILT_BY;
+  const building = unbuilt() && performance.now() - startedAt < BUILT_BY;
   if (!joining && !entering && !building && loading.up && running && performance.now() - startedAt > (opened ? 200 : SETTLED) && $('stage').dataset.finding !== 'true') { loading.step('Ready', 1); loading.leave(); }
   if (running && emerald) camera.offerQuit();
-  if (running && world === 'online') { camera.dropSave(); proveOpened(); }
+  if (running && world === 'online') { camera.dropSave(); }
+  if (running) proveOpened();
+  watchBeat(performance.now());
   quit(performance.now());
   enter(performance.now());
   // Restarting Emerald by its own buttons would show a title that belongs to neither story.
@@ -947,4 +1106,4 @@ function drawView(): void {
 }
 drawView();
 carryOn().catch(report);
-if (import.meta.env.DEV) Object.assign(window, { lab: { camera, loading, online, game: () => gba } });
+if (import.meta.env.DEV) Object.assign(window, { lab: { camera, loading, online, moodAt, taps, game: () => gba } });

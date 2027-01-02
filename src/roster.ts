@@ -8,11 +8,22 @@ import { type BackgroundPixel, H, INK, FAINT, TYPE_COLOURS, TYPE_NAMES, W, Windo
 export interface MenuMemory { u8: Uint8Array; wram: number; rom: number }
 type G = CanvasRenderingContext2D;
 
-const MENU = 0x3cec8, LAYOUT = MENU + 8, CURSOR = MENU + 9, CARRIED = MENU + 10, ACTION = MENU + 11, SWITCHING = 8, TWO_PLAYERS = 2, CONFIRM = 6, CANCEL = 7;
+const MENU = 0x3cec8, LAYOUT = MENU + 8, CURSOR = MENU + 9, CARRIED = MENU + 10, ACTION = MENU + 11, INSIDE = 0x3cec4, CHOICES = 0xf, CHOICE_COUNT = 0x17, SWITCH = 1, SWITCHING = 8, SHARING_HEALTH = 10, TWO_PLAYERS = 2, CONFIRM = 6, CANCEL = 7;
 // Colour numbers the game uses inside a party box: its lettering, and the first one only the health bar needs.
 const LETTERING = 3, BAR_COLOURS = 9;
 const FLOOR = 512, SPLIT = 404, ROW = 78, STEP = 83;
 const STATUS_COLOURS = { SLP: '#7b8494', PSN: '#a04bb0', BRN: '#d8542f', FRZ: '#3f9ec4', PAR: '#c29a14', FNT: '#b3303d' };
+
+/** While someone is being moved, or is giving their own health, the game keeps them in one place and moves a second cursor. */
+const cursorAt = (u8: Uint8Array, wram: number) => wram + ([SWITCHING, SHARING_HEALTH].includes(u8[wram + ACTION] ?? 0) ? CARRIED : CURSOR);
+/** Puts the cursor straight on one of the team. */
+export const pointMember = (u8: Uint8Array, wram: number, n: number): void => { u8[cursorAt(u8, wram)] = n; };
+export const movingMember = (u8: Uint8Array, wram: number): boolean => u8[wram + ACTION] === SWITCHING;
+/** Which line of the open list moves a Pokemon, or -1. */
+export function switchLine(u8: Uint8Array, u32: Uint32Array, wram: number): number {
+  const at = (u32[(wram + INSIDE) >> 2] ?? 0) - 0x02000000;
+  return at < 0 || at >= 0x40000 ? -1 : u8.subarray(wram + at + CHOICES, wram + at + CHOICES + Math.min(8, u8[wram + at + CHOICE_COUNT] ?? 0)).indexOf(SWITCH);
+}
 
 export class Roster {
   private readonly font = new Font();
@@ -23,6 +34,8 @@ export class Roster {
   private shown = 0;
   private changedAt = 0;
   private seen = 0;
+  /** True while the team can be put in another order by dragging. */
+  loose = false;
 
   constructor(private readonly black: Black) {}
 
@@ -31,7 +44,7 @@ export class Roster {
     const { u8, wram, rom } = m, layout = ((u8[wram + LAYOUT] ?? 0) >> 4) & 3, team = readParty(u8, wram, rom);
     if (!this.black.ready || layout >= TWO_PLAYERS || !team.length) return false;
     if (now - this.seen > 500) { this.health.clear(); this.shown = 0; this.changedAt = now; }
-    const passed = Math.min(100, now - this.seen), cursor = u8[wram + CURSOR] ?? 0, carried = u8[wram + ACTION] === SWITCHING ? u8[wram + CARRIED] ?? -1 : -1;
+    const passed = Math.min(100, now - this.seen), second = cursorAt(u8, wram) === wram + CARRIED, cursor = u8[cursorAt(u8, wram)] ?? 0, carried = second ? u8[wram + CURSOR] ?? -1 : -1;
     this.seen = now;
     if (cursor < team.length && cursor !== this.shown) { this.shown = cursor; this.changedAt = now; }
     const star = team[Math.min(this.shown, team.length - 1)] as Member;
@@ -45,6 +58,10 @@ export class Roster {
     if (choices !== 'none') this.button(g, m, 'CANCEL', choices === 'both' ? 582 : 560, cursor === CANCEL);
     if (choices === 'both') this.button(g, m, 'CONFIRM', 534, cursor === CONFIRM);
     this.windows.draw(g, pixel, 2, 14);
+    this.loose = ((u8[wram + LAYOUT] ?? 0) & 15) === 0 && !u8[wram + ACTION] && !this.windows.listing && team.length > 1 && choices === 'cancel';
+    if (this.loose) this.say(g, m, 'Drag to reorder', 750 + room.list, 516, 2, FAINT);
+    const held = taps.held, lifted = held ? team[Number(held.key.split(' ')[1])] : undefined;
+    if (held && lifted) this.carry(g, m, lifted, held.x - taps.from, held.y, team.findIndex((_, n) => taps.at(held.x, held.y)?.key === `member ${n}`), held.key);
     if (fade < 0.97) { flood(g, `rgba(0, 0, 0, ${1 - fade})`); }
     g.restore();
     return true;
@@ -83,6 +100,23 @@ export class Roster {
       const left = `PP ${move.pp}`;
       this.say(g, m, left, 336 - n * 4 - this.font.width(m.u8, m.rom, left) * 2, y, 2, move.pp ? FAINT : '#ff8a80');
     });
+  }
+
+  /** The one under the finger, and a frame round the place they would take. */
+  private carry(g: G, m: MenuMemory, member: Member, x: number, y: number, over: number, key: string): void {
+    if (over >= 0 && key !== `member ${over}`) { g.strokeStyle = '#ffb545'; g.lineWidth = 6; g.strokeRect(436, 12 + over * STEP, 506 + room.list, ROW - 4); }
+    g.save();
+    g.globalAlpha = 0.92;
+    g.fillStyle = 'rgba(9, 13, 24, 0.5)';
+    slab(g, x - 142, y - 32, 300, 76);
+    g.fillStyle = '#ffb545';
+    slab(g, x - 150, y - 40, 300, 76);
+    const walker = member.egg ? null : this.black.swimmer(member.dex, member.shiny, 'down', 0);
+    g.imageSmoothingEnabled = false;
+    if (walker) g.drawImage(this.canvas(`w${member.dex}${member.shiny}0`, walker.wide, walker.tall, () => walker.px), x - 96 - walker.wide, y + 30 - walker.tall * 2, walker.wide * 2, walker.tall * 2);
+    else this.egg(g, x - 96, y + 28, 1);
+    this.say(g, m, member.egg ? 'EGG' : member.name, x - 46, y - 18, 2, '#172036', 'rgba(23, 32, 54, 0.18)');
+    g.restore();
   }
 
   private row(g: G, m: MenuMemory, member: Member, n: number, { chosen, carried, double }: { chosen: boolean; carried: boolean; double: boolean }, pixel: BackgroundPixel, passed: number, now: number): void {

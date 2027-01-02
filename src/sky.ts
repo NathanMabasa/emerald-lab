@@ -1,7 +1,7 @@
 /** Time of day and weather for the depth view. Every change eases in, so nothing pops. */
 export type Weather = 'clear' | 'rain' | 'fog' | 'snow' | 'ash' | 'sand' | 'sun' | 'cloud';
 /** The light plus how hard each kind of weather is falling, from 0 to 1. */
-export interface Air extends Light { calm: number; rain: number; fog: number; snow: number; ash: number; sand: number }
+export interface Air extends Light { calm: number; rain: number; fog: number; snow: number; ash: number; sand: number; flash: number }
 export interface Light { tint: [number, number, number]; dark: number; shadow: number; sx: number; sy: number; lamp: number }
 
 // Hour, tint multiplied over the map, vignette strength, shadow strength, shadow offset in map pixels, lantern strength.
@@ -32,6 +32,12 @@ const FORECAST: Weather[] = ['clear', 'clear', 'cloud', 'clear', 'rain', 'clear'
 /** The weather the story has given a place, by the game's own numbers. It always comes before ours, so a legendary storm or drought is felt everywhere it should be. */
 const STORY: Partial<Record<number, Weather>> = { 3: 'rain', 4: 'snow', 5: 'rain', 6: 'fog', 7: 'ash', 8: 'sand', 9: 'fog', 11: 'cloud', 12: 'sun', 13: 'rain', 15: 'rain' };
 const HARD = new Set([5, 13, 15]), KINDS = ['rain', 'fog', 'snow', 'ash', 'sand', 'cloud', 'sun'] as const;
+/** Two soft strokes together, then several dark seconds. Kept slow, since quick flashing can make people ill. */
+export function lightning(now: number): number {
+  const turn = Math.floor(now / 7000), at = (now % 7000) - 900 - (turn * 1377) % 3600;
+  const stroke = (from: number, long: number) => (at < from || at > from + long ? 0 : 1 - (at - from) / long);
+  return Math.max(stroke(0, 220) * 0.6, stroke(480, 620));
+}
 const DROUGHT: Light = { tint: [255, 238, 206], dark: 0.1, shadow: 0.42, sx: 3, sy: 4, lamp: 0 };
 
 export class Sky {
@@ -56,17 +62,20 @@ export class Sky {
   /** The weather, for a small picture of it. */
   get sign(): string { const t = this.time(); return this.current === 'clear' ? t < 6 || t >= 19 ? 'moon' : 'sun' : this.current; }
 
+  private outdoors: boolean | null = null;
   /** `story` is the number of the weather the game itself has set here, or 0 to 2 for a fine day. */
   update(now: number, outdoors: boolean, story = 0): Air {
-    const dt = Math.min(0.1, (now - this.last) / 1000), ease = 1 - Math.exp(-dt * 2.2);
+    // Nobody sees the sky change through a door, so outside the weather is already what it is.
+    const dt = Math.min(0.1, (now - this.last) / 1000), ease = outdoors === this.outdoors ? 1 - Math.exp(-dt * 2.2) : 1;
     this.last = now;
+    this.outdoors = outdoors;
     const told = STORY[story], own = this.weather === 'auto' || this.shared !== null ? FORECAST[Math.floor(Date.now() / SPELL) % FORECAST.length] as Weather : this.weather;
     this.current = !outdoors ? 'clear' : told ?? own;
     const target = !outdoors ? INDOORS : this.current === 'sun' ? DROUGHT : lightAt(this.time());
     this.light = blend(this.light, target, ease);
     for (const k of KINDS) this.amount[k] += ((k === this.current ? (k === 'rain' && HARD.has(story) ? 1.6 : 1) : 0) - this.amount[k]) * ease;
     const { rain, fog, snow, ash, sand, cloud } = this.amount, overcast = Math.min(1, Math.max(rain, fog, snow * 0.6, ash * 0.7, sand * 0.55, cloud * 0.6));
-    return { ...this.light, tint: this.light.tint.map((v, i) => v * mix(1, i === 2 ? 0.88 - sand * 0.2 : 0.76 + sand * 0.14, overcast)) as Light['tint'], shadow: this.light.shadow * (1 - overcast * 0.75), calm: 1 - overcast, rain, fog, snow, ash, sand };
+    return { ...this.light, tint: this.light.tint.map((v, i) => v * mix(1, i === 2 ? 0.88 - sand * 0.2 : 0.76 + sand * 0.14, overcast)) as Light['tint'], shadow: this.light.shadow * (1 - overcast * 0.75), calm: 1 - overcast, rain, fog, snow, ash, sand, flash: outdoors && HARD.has(story) ? lightning(now) * rain : 0 };
   }
 
   /** scrollX and scrollY keep the weather attached to the world while the hero walks. */

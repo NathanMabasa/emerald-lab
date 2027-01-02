@@ -1,4 +1,4 @@
-import { readParty } from './party';
+import { readParty } from './party.ts';
 import type { Air } from './sky';
 
 /** Who can carry the hero over water, and what the sea is doing. */

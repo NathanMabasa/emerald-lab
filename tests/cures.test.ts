@@ -62,3 +62,16 @@ test('the dice start somewhere new each time', () => {
   for (let n = 0; n < 5; n++) { shake(u32, 0); seen.add(u32[0x5d80 >> 2] ?? 0); }
   assert.ok(seen.size > 3);
 });
+
+test('the whole team earns only when the game has the experience code we know', () => {
+  const was = [0x4641, 0x4008, 0x2800, 0xd000, 0x3501], earned = [0xf7f5, 0xf8af];
+  const known = new Uint16Array(0x100000), strange = new Uint16Array(0x100000);
+  for (const code of [known, strange]) { code.set(was, 0x4a442 >> 1); code.set(earned, 0x4a802 >> 1); }
+  strange[0x4a802 >> 1] = 0;
+  const before = strange.slice();
+  cure(known, 0);
+  cure(strange, 0);
+  assert.deepEqual([...known.slice(0x4a802 >> 1, (0x4a802 >> 1) + 2)], [0xf7ff, 0xfe23]);
+  assert.notEqual(known[(0x4a442 >> 1) + 1], 0x4008);
+  assert.deepEqual(strange, before);
+});

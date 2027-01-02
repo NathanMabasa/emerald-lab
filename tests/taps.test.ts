@@ -22,3 +22,23 @@ test('the mark changes when the cursor moves, which is how a press is known to h
   assert.notEqual(draw(0), draw(1));
   assert.equal(draw(2), draw(2));
 });
+
+test('a finger that lands just beside a choice still takes it, and one far away does not', () => {
+  const taps = new Taps();
+  taps.add('left', 0, 0, 50, 50, 'A');
+  taps.add('right', 80, 0, 50, 50, 'A');
+  assert.equal(taps.near(60, 20)?.key, 'left');
+  assert.equal(taps.near(72, 20)?.key, 'right');
+  assert.equal(taps.near(300, 20), undefined);
+});
+
+test('the page behind an open list can still be found under the finger', () => {
+  const taps = new Taps();
+  taps.line('member', 0, 1, 0, 0, 100, 100);
+  taps.front();
+  taps.add('yes', 200, 0, 40, 40, 'A');
+  assert.ok(taps.covered);
+  assert.equal(taps.under(50, 50)?.key, 'member');
+  taps.clear();
+  assert.ok(!taps.covered);
+});

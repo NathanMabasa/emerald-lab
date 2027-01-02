@@ -9,6 +9,27 @@ struct GameView: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) {}
 }
 
+/// Plays the phone's own short vibrations when the game asks. iOS leaves them out when the player has turned system haptics off.
+@MainActor
+final class Buzzer: NSObject, WKScriptMessageHandler {
+    static let name = "buzz"
+    private let light = UIImpactFeedbackGenerator(style: .light)
+    private let medium = UIImpactFeedbackGenerator(style: .medium)
+    private let heavy = UIImpactFeedbackGenerator(style: .heavy)
+    private let notice = UINotificationFeedbackGenerator()
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let kind = message.body as? String else { return }
+        switch kind {
+        case "light": light.impactOccurred()
+        case "medium": medium.impactOccurred()
+        case "heavy": heavy.impactOccurred()
+        case "success": notice.notificationOccurred(.success)
+        default: break
+        }
+    }
+}
+
 /// Shows the game. It needs memory shared between threads, which a page only gets when iOS isolates it. Files handed
 /// over by the app are the simple way to load one. If iOS will not isolate that page, a server on the phone is the other.
 @MainActor
@@ -17,6 +38,7 @@ final class Host: NSObject, WKNavigationDelegate, UIDocumentPickerDelegate {
     private let files = GameFiles()
     private let log = Logger(subsystem: "com.thannlab.emerald", category: "game")
     private let online = Online()
+    private let buzzer = Buzzer()
     private var server: PhoneServer?
     private var servedPort: Int?
     private var game: WKWebView?
@@ -232,6 +254,7 @@ final class Host: NSObject, WKNavigationDelegate, UIDocumentPickerDelegate {
         game?.removeFromSuperview()
         online.leave()
         configuration.userContentController.add(online, name: Online.name)
+        configuration.userContentController.add(buzzer, name: Buzzer.name)
         let view = WKWebView(frame: frame.bounds, configuration: configuration)
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.isOpaque = false

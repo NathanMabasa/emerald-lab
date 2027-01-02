@@ -1,4 +1,6 @@
 import { type Black, type Figure, THROW } from './black';
+import { buzz } from './buzz';
+import { Glory } from './glory';
 import { type Look, battleColour } from './hero';
 import { Panels } from './panels';
 import { taps } from './taps';
@@ -19,7 +21,9 @@ const PLANTED = new Map([[16, 16], [18, 4], [100, 10], [101, 12], [149, 6], [166
 const ASKED_BANK = 15, SPOKEN = { top: 114, first: 6, last: 38 };
 const MON_COLOURS = 0x303678, SHINY_COLOURS = 0x304438, NATIONAL_NUMBER = 0x31dc82, LAST_SPECIES = 411;
 const TEXT_TOP = 112, FAR_SIDE = [1, 3];
-const LOW_HEALTH = 0.25, NEARER = 1.4, THROW_STEPS = [2, 22, 48, 74], FIGHTER_TINT = 0.55;
+/** Where the game is in its battle script, and the stretch of it that follows "Gotcha!". The battle's result is only written after the nickname. */
+const SCRIPT = 0x24214, GOTCHA = [0x082dbd95, 0x082dbdc2] as const;
+const SLIDES = 3600, LOW_HEALTH = 0.25, NEARER = 1.4, THROW_STEPS = [2, 22, 48, 74], FIGHTER_TINT = 0.55;
 
 interface Fighter { species: number; hp: number; max: number; asleep: boolean }
 interface Place { x: number; y: number; pa: number; pb: number; pc: number; pd: number; flip: boolean; tile: number; bank: number; alpha: number; caught: boolean }
@@ -45,6 +49,13 @@ export class Battle {
   apart: { theirs: HTMLCanvasElement; ours: HTMLCanvasElement; words: HTMLCanvasElement } | null = null;
   /** The Pokemon before and after, while one evolves. */
   changing: number[] = [];
+  /** How far that evolution is, by the game's own count. */
+  step = 0;
+  readonly glory = new Glory();
+  private caughtAt = -Infinity;
+  private gotcha = false;
+  /** Set after an entrance of ours. The game's own opening, drawn only as wide as its small screen, would spoil it. */
+  grand = false;
   private readonly spare = Object.assign(document.createElement('canvas'), { width: W, height: TEXT_TOP });
   private readonly asked = new Windows();
   private readonly aside = Object.assign(document.createElement('canvas'), { width: W, height: H });
@@ -57,11 +68,11 @@ export class Battle {
   camera(now: number): { pan: number; zoom: number; shakeX: number; shakeY: number } {
     if (now - this.seen > 1000) { this.began = now; this.fighters = []; this.hitAt = -Infinity; }
     this.seen = now;
-    const arrive = Math.min(1, (now - this.began) / 1800), ease = 1 - (1 - arrive) ** 3, since = now - this.hitAt;
+    const arrive = Math.min(1, (now - this.began) / 1800), ease = 1 - (1 - arrive) ** 3, since = now - this.hitAt, prize = Math.max(0, 1 - (now - this.caughtAt) / 2200), near = Math.sin(Math.min(1, prize * 1.6) * Math.PI / 2);
     const punch = since < 450 ? (1 - since / 450) * this.hitPower : 0, side = this.struck % 2 ? 1 : -1;
     return {
-      pan: Math.sin(now / 3600) * 7 + (1 - ease) * 46 + punch * side * 5,
-      zoom: 0.86 + ease * 0.14 + Math.sin(now / 5200) * 0.012 + punch * 0.03,
+      pan: Math.sin(now / 3600) * 7 + (1 - ease) * 46 + punch * side * 5 + near * 8,
+      zoom: 0.86 + ease * 0.14 + Math.sin(now / 5200) * 0.012 + punch * 0.03 + near * 0.05,
       shakeX: Math.sin(now / 17) * punch * 7,
       shakeY: Math.cos(now / 13) * punch * 5,
     };
@@ -87,10 +98,14 @@ export class Battle {
     const soft = ((blend >> 6) & 3) === 1, front = Math.min(16, amounts & 31) / 16;
     // The light a Pokemon evolves in was drawn for a small screen, so it is stretched over all of this one.
     const light = this.changing.length ? new ImageData(W, TEXT_TOP) : null, glow = light && new Uint32Array(light.data.buffer);
+    const shining = this.glory.follow(this.changing.length ? this.step : 0, now);
+    if (shining) this.glory.shine(g, now);
     this.panels.begin();
     this.panels.light = this.apart !== null;
     const beside = this.apart ? new ImageData(W, H) : null, hud = this.hud = beside && new Uint32Array(beside.data.buffer);
-    const layers = [0, 1, 2].filter((bg) => display & (0x100 << bg)).map((bg) => ({ bg, priority: (m.u16[io + 4 + bg] ?? 0) & 3 }));
+    if (now - this.began >= SLIDES) this.grand = false;
+    const sliding = this.grand;
+    const layers = (sliding ? [0] : [0, 1, 2]).filter((bg) => display & (0x100 << bg)).map((bg) => ({ bg, priority: (m.u16[io + 4 + bg] ?? 0) & 3 }));
     for (let priority = 3; priority >= 0; priority--) {
       for (const { bg } of layers.filter((l) => l.priority === priority).reverse()) {
         const alpha = soft && blend & (1 << bg) ? front : 1;
@@ -104,8 +119,8 @@ export class Battle {
       }
       if (display & 0x1000) this.sprites(g, px, m, colours, lit, priority, allowed, front, tint, now);
     }
-    if (display & 0xe000 && !glow) for (let i = 0; i < W * H; i++) if (!((allowed[i] ?? 0) & (1 << BACKDROP))) px[i] = (px[i] ?? 0) >>> 24 ? px[i] ?? 0 : 0xff000000;
-    if (light) {
+    if (display & 0xe000 && !glow && !sliding) for (let i = 0; i < W * H; i++) if (!((allowed[i] ?? 0) & (1 << BACKDROP))) px[i] = (px[i] ?? 0) >>> 24 ? px[i] ?? 0 : 0xff000000;
+    if (light && !shining) {
       const wide = WIDE + room.left + room.right;
       this.spare.getContext('2d')?.putImageData(light, 0, 0);
       g.imageSmoothingEnabled = true;
@@ -116,7 +131,8 @@ export class Battle {
     this.picture.getContext('2d')?.putImageData(this.image, 0, 0);
     g.imageSmoothingEnabled = false;
     g.drawImage(this.picture, 0, 0, W * SCALE, H * SCALE);
-    if (display & 0xe000 && !glow) this.widen(g, allowed);
+    if (display & 0xe000 && !glow && !sliding) this.widen(g, allowed);
+    this.glory.draw(g, now);
     this.drawDanger(g, now);
   }
 
@@ -298,7 +314,8 @@ export class Battle {
     g.save();
     g.globalAlpha = at.alpha;
     g.imageSmoothingEnabled = false;
-    if (!at.caught && this.look.art === 'black' && full.every((c, i) => !i || c === colour(i))) {
+    // The rival wears the same colours, but always stands on the other side.
+    if (!at.caught && at.bank % 2 === 0 && this.look.art === 'black' && full.every((c, i) => !i || c === colour(i))) {
       const slid = this.slid(m, at), pose = this.black.thrower(this.look.slot, THROW_STEPS.filter((step) => slid >= step).length);
       if (pose) {
         this.show(pose);
@@ -402,6 +419,9 @@ export class Battle {
 
   /** Compares health with the last frame to spot hits. */
   private watch({ u16, wram }: BattleMemory, now: number): void {
+    const at = (((u16[((wram + SCRIPT) >> 1) + 1] ?? 0) << 16) | (u16[(wram + SCRIPT) >> 1] ?? 0)) >>> 0, gotcha = !this.changing.length && at >= GOTCHA[0] && at < GOTCHA[1];
+    if (gotcha && !this.gotcha) { this.caughtAt = now; this.glory.begin('caught', now); }
+    this.gotcha = gotcha;
     const next = [0, 1, 2, 3].map((i) => {
       const at = (wram + FIGHTERS + i * FIGHTER_SIZE) >> 1;
       return { asleep: ((u16[at + STATUS / 2] ?? 0) & 7) > 0, species: u16[at] ?? 0, hp: u16[at + HP / 2] ?? 0, max: u16[at + MAX_HP / 2] ?? 0 };
@@ -412,6 +432,7 @@ export class Battle {
       this.hitAt = now;
       this.hitPower = 0.45 + Math.min(1, ((old.hp - f.hp) / f.max) * 1.6);
       this.struck = i;
+      buzz(this.hitPower > 0.9 || !f.hp ? 'heavy' : 'medium');
     });
     this.fighters = next;
   }
